@@ -21,6 +21,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Requires one-time manual enablement on GitHub:
+      # Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+      # Do NOT set `enablement: true` with the default GITHUB_TOKEN — GitHub
+      # rejects Create Pages site with "Resource not accessible by integration".
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -42,11 +49,6 @@ jobs:
 
       - name: Build static site
         run: npx vite build
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
