@@ -96,6 +96,7 @@ async function decodeTextFileSmart(file: File): Promise<string> {
 interface RawSheetMatrix {
   sheetName: string;
   rows: (string | number)[][];
+  indents?: number[][];
 }
 
 async function loadWorkbookSheetsAsMatrix(file: File): Promise<{
@@ -199,20 +200,28 @@ async function loadWorkbookSheetsAsMatrix(file: File): Promise<{
       });
       if (!Array.isArray(matrix) || matrix.length === 0) continue;
       const rows: (string | number)[][] = [];
+      const indents: number[][] = [];
       for (const rawRow of matrix) {
         if (!Array.isArray(rawRow)) continue;
         const vals = rawRow.map(normalizeAnyCell);
         if (vals.every((c) => c === '')) {
           ignoredBlankRows++;
           rows.push([]);
+          indents.push([]);
         } else {
           rows.push(vals);
+          indents.push(
+            rawRow.map((cell) =>
+              typeof cell === 'string' ? cell.length - cell.trimStart().length : 0
+            )
+          );
         }
       }
       if (rows.some((r) => r.length > 0)) {
         sheets.push({
           sheetName: name || `ورقة ${sheets.length + 1}`,
           rows,
+          indents,
         });
       }
     }
@@ -319,46 +328,71 @@ export function classifyBalanceCategory(
   sectionHint: BalanceSectionHint = null
 ): BalanceCategory {
   const s = label.toLowerCase();
-  // 1. Contra-asset & Central Bank MUST be matched before cash/fixed-assets/reserves
-  if (/مجمع.*إهلاك|مجمع.*اهلاك|مجمع.*استهلاك|استهلاك\s*متراكم|accumulated\s*(depr|amort)/.test(s)) {
+  // 1. Contra-asset & accumulated depreciation (matches abbreviated ERP labels like "م اهلاك مبانى" / "م.اهلاك سيارات")
+  if (/مجمع.*إهلاك|مجمع.*اهلاك|مجمع.*استهلاك|استهلاك\s*متراكم|(?:^|\s)م\.?\s*(?:إهلاك|اهلاك|استهلاك)|accumulated\s*(depr|amort)/.test(s)) {
     return 'accumulated_depreciation';
   }
-  if (/بنك\s*مركزي|البنك\s*المركزي|المركزي|مطلوبات\s*من\s*البنك\s*المركزي|central\s*bank|cbos/.test(s)) {
-    return 'current_asset_cb';
-  }
-  // 2. Equity lines BEFORE generic cash/reserve matches
-  if (/رأس\s*المال|راس\s*المال|رأس\s*مال|رأس\s*المال\s*المدفوع|paid.?up|share\s*capital|capital/.test(s)) {
-    return 'capital';
-  }
-  if (/احتياط|فائض\s*إعادة\s*تقييم|legal\s*reserve|general\s*reserve|\breserve/.test(s)) {
+  // 2. Strict section enforcement for Equity (e.g. 3100000003 "مصرف التنمية الصناعية 34%" is a shareholder, NOT cash!)
+  if (sectionHint === 'equity') {
+    if (/رأس\s*المال|راس\s*المال|رأس\s*مال|مدفوع|%|مساهم|paid.?up|share\s*capital|capital/.test(s) && !/احتياط/.test(s)) {
+      return 'capital';
+    }
+    if (/احتياط|فائض\s*إعادة\s*تقييم|reserve/.test(s)) {
+      return 'reserves';
+    }
+    if (/أرباح\s*وخسائر|ارباح\s*وخسائر|أرباح\s*مرحل|ارباح\s*مرحل|أرباح\s*مبقا|ارباح\s*مبقا|مدور|خسائر\s*متراكم|خسائر\s*مرحل|سنوات\s*سابقة|retained|accumulated\s*(profit|loss)/.test(s)) {
+      return 'retained_earnings';
+    }
+    if (/ربح\s*الفترة|خسارة\s*الفترة|ربح\s*العام|صافي\s*ربح|فائض\s*الفترة|عجز\s*الفترة|period\s*profit|net\s*income|current\s*year/.test(s)) {
+      return 'period_profit';
+    }
     return 'reserves';
   }
-  if (/أرباح\s*مرحل|ارباح\s*مرحل|أرباح\s*مبقا|ارباح\s*مبقا|مدور|خسائر\s*متراكم|خسائر\s*مرحل|retained|accumulated\s*(profit|loss)/.test(s)) {
-    return 'retained_earnings';
-  }
-  if (/ربح\s*الفترة|خسارة\s*الفترة|أرباح\s*الفترة|ارباح\s*الفترة|ربح\s*العام|صافي\s*ربح|صافي\s*الربح|فائض\s*الفترة|عجز\s*الفترة|period\s*profit|net\s*income|current\s*year/.test(s)) {
-    return 'period_profit';
-  }
-  // 3. Assets
-  if (/نقد|خزين|صندوق|بنوك|حسابات\s*لدى\s*البنوك|cash|bank/.test(s) && sectionHint !== 'liability') {
-    return 'current_asset_cash';
-  }
-  if (/مدين|ذمم\s*مدين|مستحق\s*لنا|مصاريف\s*مقدم|مدفوع.*مقدم|إيرادات\s*مستحق|مخزون|بضاع|receivab|inventory|prepaid/.test(s)) {
-    return 'current_asset_receivables';
-  }
-  if (/استثمار|محفظة|تمويل\s*أصغر|مرابح|مشارك|مضارب|سلم|سلف|صكوك|أوراق\s*مالية|invest|portfolio|loan|financing/.test(s) && sectionHint !== 'liability') {
-    return 'investment_asset';
-  }
-  if (/أصل\s*ثابت|أصول\s*ثابت|اصول\s*ثابت|عقار|أراضي|اراضي|مباني|مبانى|سيار|مركب|وسائل\s*نقل|آلات|الات|أجهز|اجهز|أثاث|اثاث|حاسوب|معدات|برمجيات|غير\s*ملموس|fixed\s*asset|property|equipment|vehicle|building|land/.test(s)) {
-    return 'fixed_asset_gross';
-  }
-  if (/أصول\s*أخرى|اصول\s*اخرى|موجودات\s*أخرى|تحت\s*التنفيذ|تأسيس|أصول\s*ضريبية|other\s*asset|work\s*in\s*progress/.test(s)) {
-    return 'other_asset';
-  }
-  // 4. Liabilities
-  if (/مخصص|تحوط|خسائر\s*ائتمان|مكافأة\s*نهاية|provision|impairment/.test(s)) {
+  // 3. Provisions / Allowance for doubtful debts (even when sitting under 14xx as a contra-asset)
+  if (/مخصص|تحوط|خسائر\s*ائتمان|مكافأة\s*نهاية|مشكوك\s*فيها|provision|impairment|allowance/.test(s)) {
     return 'provisions_liability';
   }
+  // 4. Central Bank & Cash (only for non-liability, non-equity rows)
+  if (sectionHint !== 'liability') {
+    if (/بنك\s*مركزي|البنك\s*المركزي|المركزي|مطلوبات\s*من\s*البنك\s*المركزي|central\s*bank|cbos/.test(s)) {
+      return 'current_asset_cb';
+    }
+  }
+  // 5. Equity keyword checks when no sectionHint is provided
+  if (sectionHint === null) {
+    if (/رأس\s*المال|راس\s*المال|رأس\s*مال|رأس\s*المال\s*المدفوع|paid.?up|share\s*capital|capital/.test(s)) {
+      return 'capital';
+    }
+    if (/احتياط|فائض\s*إعادة\s*تقييم|legal\s*reserve|general\s*reserve|\breserve/.test(s)) {
+      return 'reserves';
+    }
+    if (/أرباح\s*مرحل|ارباح\s*مرحل|أرباح\s*مبقا|ارباح\s*مبقا|مدور|خسائر\s*متراكم|خسائر\s*مرحل|retained|accumulated\s*(profit|loss)/.test(s)) {
+      return 'retained_earnings';
+    }
+    if (/ربح\s*الفترة|خسارة\s*الفترة|أرباح\s*الفترة|ارباح\s*الفترة|ربح\s*العام|صافي\s*ربح|صافي\s*الربح|فائض\s*الفترة|عجز\s*الفترة|period\s*profit|net\s*income|current\s*year/.test(s)) {
+      return 'period_profit';
+    }
+  }
+  // 6. Assets (never hijack a 2xxx liability row)
+  if (sectionHint !== 'liability') {
+    if (/نقد|خزين|صندوق|بنوك|بنك|مصرف|حسابات\s*لدى\s*البنوك|cash|bank/.test(s)) {
+      return 'current_asset_cash';
+    }
+    if (/مدين|ذمم\s*مدين|مستحق\s*لنا|مصاريف\s*مقدم|مدفوع.*مقدم|إيرادات\s*مستحق|مخزون|بضاع|receivab|inventory|prepaid/.test(s)) {
+      return 'current_asset_receivables';
+    }
+    if (/استثمار|محفظة|تمويل\s*أصغر|مرابح|مشارك|مضارب|سلم|سلف|صكوك|أوراق\s*مالية|invest|portfolio|loan|financing/.test(s)) {
+      return 'investment_asset';
+    }
+    if (/أصل\s*ثابت|أصول\s*ثابت|اصول\s*ثابت|عقار|أراضي|اراضي|مباني|مبانى|سيار|مركب|وسائل\s*نقل|آلات|الات|أجهز|اجهز|أثاث|اثاث|حاسوب|معدات|برمجيات|غير\s*ملموس|fixed\s*asset|property|equipment|vehicle|building|land/.test(s)) {
+      return 'fixed_asset_gross';
+    }
+    if (/أصول\s*أخرى|اصول\s*اخرى|موجودات\s*أخرى|تحت\s*التنفيذ|تأسيس|أصول\s*ضريبية|other\s*asset|work\s*in\s*progress/.test(s)) {
+      return 'other_asset';
+    }
+    if (sectionHint === 'asset') return 'other_asset';
+  }
+  // 7. Liabilities
   if (/طويل.*الأجل|طويل.*الاجل|قروض\s*طويل|تمويل\s*طويل|غير\s*متداول|long.?term|non.?current\s*liabilit/.test(s)) {
     return 'long_term_liability';
   }
@@ -369,10 +403,354 @@ export function classifyBalanceCategory(
     return 'other_liability';
   }
 
-  // 5. Fallback using the enclosing section heading
-  if (sectionHint === 'asset') return 'other_asset';
-  if (sectionHint === 'equity') return 'reserves';
   return 'other_liability';
+}
+
+// =====================================================================
+// Crystal Reports / ERP Hierarchical Account Parser (e.g. GLRep021TF / GLRep022TF)
+// Detects columns: رقم الحساب | وصف الحساب | الرصيد (or رصيد الفترة مدين/دائن)
+// Extracts ONLY leaf accounts (skips parent rollups to prevent double-counting).
+// =====================================================================
+function isErpPageNoise(text: string): boolean {
+  const s = text.trim();
+  if (!s) return true;
+  if (/^page\s*\d+\s*of/i.test(s)) return true;
+  if (/^(GL|__|التاريخ\s*الى|المستوى|مركز\s*الكلفة|بيان\s*الدخل|الميزانية\s*العمومية|شركة\s*التنمية\s*الريفية)$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function getNumericCode(raw: unknown): string | null {
+  const s = String(raw ?? '').trim().replace(/\s+/g, '');
+  if (/^\d{4,12}$/.test(s)) return s;
+  return null;
+}
+
+function computeAccountPrefix(code: string): string {
+  // Strip trailing zeros to determine hierarchy prefix (e.g. 4110100000 -> 41101)
+  return code.replace(/0+$/, '');
+}
+
+function isParentAccountCode(code: string, allCodes: string[]): boolean {
+  const prefix = computeAccountPrefix(code);
+  if (!prefix) return false;
+  // A code is a parent if another strictly longer-non-zero code starts with its prefix
+  return allCodes.some((other) => {
+    if (other === code) return false;
+    return other.startsWith(prefix) && other.length === code.length && computeAccountPrefix(other).length > prefix.length;
+  });
+}
+
+function tryParseErpIncomeMatrix(
+  rawSheets: RawSheetMatrix[]
+): { lines: IncomeStatementLine[]; zeroedBlankNumerics: number; cleanedNumericCells: number; rawRowCount: number } | null {
+  const foundEntries: {
+    code: string;
+    label: string;
+    indent: number;
+    currCredit: number;
+    currDebit: number;
+    totalCredit: number;
+    totalDebit: number;
+    display: string;
+    sheetName: string;
+    rowIdx: number;
+    hasPeriodCols: boolean;
+  }[] = [];
+  let rawRowCount = 0;
+  let cleanedNumericCells = 0;
+  let detected = false;
+
+  for (const rs of rawSheets) {
+    let headerIdx = -1;
+    let codeCol = -1;
+    let descCol = -1;
+    let balCreditCol = -1;
+    let balDebitCol = -1;
+    let perCreditCol = -1;
+    let perDebitCol = -1;
+
+    for (let r = 0; r < Math.min(rs.rows.length, 40); r++) {
+      const row = rs.rows[r];
+      const cIdx = row.findIndex((c) => /رقم\s*الحساب/.test(String(c ?? '')));
+      const dIdx = row.findIndex((c) => /وصف\s*الحساب/.test(String(c ?? '')));
+      if (cIdx >= 0 && dIdx >= 0) {
+        headerIdx = r;
+        codeCol = cIdx;
+        descCol = dIdx;
+        // Inspect this row and the next row (merged 2-row ERP header: الرصيد / رصيد الفترة over دائن / مدين)
+        const groupRow = r > 0 && rs.rows[r - 1].some((c) => /رصيد\s*الفتر|الرصيد/.test(String(c ?? '')))
+          ? rs.rows[r - 1]
+          : row;
+        const dcRow = r + 1 < rs.rows.length && rs.rows[r + 1].some((c) => /^(دائن|مدين)$/.test(String(c ?? '').trim()))
+          ? rs.rows[r + 1]
+          : row;
+
+        // Collect header group starts (SheetJS does not repeat merged cell values across spanned columns!)
+        const groups: { kind: 'balance' | 'period' | 'opening' | 'other'; start: number; end: number }[] = [];
+        for (let c = 0; c < groupRow.length; c++) {
+          const g = String(groupRow[c] ?? '').trim();
+          if (!g) continue;
+          const kind = /رصيد\s*الفتر/.test(g)
+            ? 'period'
+            : /افتتاح/.test(g)
+              ? 'opening'
+              : /^الرصيد$/.test(g)
+                ? 'balance'
+                : 'other';
+          if (groups.length > 0 && groups[groups.length - 1].kind === kind && c === groups[groups.length - 1].end + 1) {
+            groups[groups.length - 1].end = c;
+          } else {
+            groups.push({ kind, start: c, end: c });
+          }
+        }
+        // Extend each group's end right up to the next group's start
+        for (let gi = 0; gi < groups.length; gi++) {
+          const nextStart = gi + 1 < groups.length ? groups[gi + 1].start : dcRow.length;
+          if (nextStart - 1 > groups[gi].end) {
+            groups[gi].end = nextStart - 1;
+          }
+        }
+        const findDcInRange = (start: number, end: number, target: 'دائن' | 'مدين') => {
+          for (let c = start; c <= Math.min(end, dcRow.length - 1); c++) {
+            if (String(dcRow[c] ?? '').trim() === target) return c;
+          }
+          return -1;
+        };
+        const balG = groups.find((g) => g.kind === 'balance');
+        if (balG) {
+          balCreditCol = findDcInRange(balG.start, balG.end, 'دائن');
+          balDebitCol = findDcInRange(balG.start, balG.end, 'مدين');
+        }
+        const perG = groups.find((g) => g.kind === 'period');
+        if (perG) {
+          perCreditCol = findDcInRange(perG.start, perG.end, 'دائن');
+          perDebitCol = findDcInRange(perG.start, perG.end, 'مدين');
+        }
+        break;
+      }
+    }
+
+    if (headerIdx < 0 || codeCol < 0 || descCol < 0) continue;
+    detected = true;
+
+    const readCell = (row: (string | number)[], col: number): number => {
+      if (col < 0 || col >= row.length) return 0;
+      const p = cleanNumericCell(row[col]);
+      if (p.wasCleaned) cleanedNumericCells++;
+      return p.num;
+    };
+
+    for (let r = headerIdx + 1; r < rs.rows.length; r++) {
+      const row = rs.rows[r];
+      if (!row || row.length === 0) continue;
+      rawRowCount++;
+      const code = getNumericCode(row[codeCol]);
+      const rawDesc = String(row[descCol] ?? '');
+      const label = rawDesc.trim();
+      const indent =
+        rs.indents?.[r]?.[descCol] ??
+        (rawDesc.length - rawDesc.trimStart().length);
+      if (!code || !label || isErpPageNoise(label)) continue;
+      if (/^(رقم\s*الحساب|وصف\s*الحساب)$/.test(label)) continue;
+
+      const hasPeriodCols = perCreditCol >= 0 || perDebitCol >= 0;
+      const currCredit = readCell(row, perCreditCol);
+      const currDebit = readCell(row, perDebitCol);
+      const totalCredit = readCell(row, balCreditCol);
+      const totalDebit = readCell(row, balDebitCol);
+      foundEntries.push({
+        code,
+        label,
+        indent,
+        currCredit,
+        currDebit,
+        totalCredit,
+        totalDebit,
+        display: hasPeriodCols
+          ? `${currCredit || currDebit}`
+          : `${totalCredit || totalDebit}`,
+        sheetName: rs.sheetName,
+        rowIdx: r,
+        hasPeriodCols,
+      });
+    }
+  }
+
+  if (!detected || foundEntries.length === 0) return null;
+
+  const hasVaryingIndent = new Set(foundEntries.map((e) => e.indent)).size > 1;
+  const allCodes = foundEntries.map((e) => e.code);
+  const leafEntries = foundEntries.filter((e, idx) => {
+    if (!hasVaryingIndent) return !isParentAccountCode(e.code, allCodes);
+    const next = foundEntries[idx + 1];
+    if (!next || next.sheetName !== e.sheetName || next.indent <= e.indent) return true;
+    const prefix = computeAccountPrefix(e.code);
+    const isRealParent = prefix.length > 0 && prefix.length < e.code.length && next.code.startsWith(prefix);
+    return !isRealParent;
+  });
+  const finalEntries = leafEntries.length > 0 ? leafEntries : foundEntries;
+
+  const lines: IncomeStatementLine[] = [];
+  let zeroedBlankNumerics = 0;
+
+  finalEntries.forEach((e) => {
+    const category = classifyIncomeCategory(e.label);
+    const isRevenue =
+      category === 'operating_revenue' ||
+      category === 'investment_revenue' ||
+      category === 'other_revenue' ||
+      /^4/.test(e.code) && /ايراد|إيراد|مرابح|سلم|مشارك|مضارب|اجار|إجار|عمول|مكسب|مسترد/.test(e.label);
+
+    const currAmt = e.hasPeriodCols
+      ? (isRevenue ? e.currCredit - e.currDebit : e.currDebit - e.currCredit)
+      : (isRevenue ? e.totalCredit - e.totalDebit : e.totalDebit - e.totalCredit);
+    const prevAmt = e.hasPeriodCols
+      ? (isRevenue ? e.totalCredit - e.totalDebit : e.totalDebit - e.totalCredit)
+      : 0;
+
+    if (currAmt === 0 && prevAmt === 0) {
+      zeroedBlankNumerics++;
+      return; // Skip completely zero unused ERP accounts to keep statements crisp
+    }
+    lines.push({
+      id: `inc-erp-${e.code}-${e.rowIdx}`,
+      label: e.label,
+      category,
+      currentAmount: Math.round(currAmt * 100) / 100,
+      previousAmount: Math.round(Math.max(0, prevAmt - currAmt) * 100) / 100,
+      originalDisplay: e.display,
+    });
+  });
+
+  return { lines, zeroedBlankNumerics, cleanedNumericCells, rawRowCount };
+}
+
+function tryParseErpBalanceMatrix(
+  rawSheets: RawSheetMatrix[]
+): { lines: BalanceSheetLine[]; zeroedBlankNumerics: number; cleanedNumericCells: number; rawRowCount: number } | null {
+  const foundEntries: {
+    code: string;
+    label: string;
+    indent: number;
+    amount: number;
+    display: string;
+    sheetName: string;
+    rowIdx: number;
+  }[] = [];
+  let rawRowCount = 0;
+  let cleanedNumericCells = 0;
+  let zeroedBlankNumerics = 0;
+  let detected = false;
+
+  for (const rs of rawSheets) {
+    let headerIdx = -1;
+    let codeCol = -1;
+    let descCol = -1;
+    let balCol = -1;
+
+    for (let r = 0; r < Math.min(rs.rows.length, 40); r++) {
+      const row = rs.rows[r];
+      const cIdx = row.findIndex((c) => /رقم\s*الحساب/.test(String(c ?? '')));
+      const dIdx = row.findIndex((c) => /وصف\s*الحساب/.test(String(c ?? '')));
+      const bIdx = row.findIndex((c) => /^الرصيد$/.test(String(c ?? '').trim()));
+      if (cIdx >= 0 && dIdx >= 0 && bIdx >= 0) {
+        headerIdx = r;
+        codeCol = cIdx;
+        descCol = dIdx;
+        balCol = bIdx;
+        break;
+      }
+    }
+
+    if (headerIdx < 0 || codeCol < 0 || descCol < 0 || balCol < 0) continue;
+    detected = true;
+
+    for (let r = headerIdx + 1; r < rs.rows.length; r++) {
+      const row = rs.rows[r];
+      if (!row || row.length === 0) continue;
+      rawRowCount++;
+      // Code may shift slightly across merged cells between rows (e.g. C18 vs C19)
+      let code = getNumericCode(row[codeCol]);
+      if (!code) {
+        for (let off = -2; off <= 2; off++) {
+          const idx = codeCol + off;
+          if (idx >= 0 && idx < row.length) {
+            const candidate = getNumericCode(row[idx]);
+            if (candidate) { code = candidate; break; }
+          }
+        }
+      }
+      const rawDesc = String(row[descCol] ?? '');
+      const label = rawDesc.trim();
+      const indent =
+        rs.indents?.[r]?.[descCol] ??
+        (rawDesc.length - rawDesc.trimStart().length);
+      if (!code || !label || isErpPageNoise(label)) continue;
+
+      const parsed = cleanNumericCell(row[balCol]);
+      if (parsed.wasCleaned) cleanedNumericCells++;
+      if (parsed.wasBlank) zeroedBlankNumerics++;
+      foundEntries.push({
+        code,
+        label,
+        indent,
+        amount: Math.round(parsed.num * 100) / 100,
+        display: parsed.originalDisplay || String(parsed.num),
+        sheetName: rs.sheetName,
+        rowIdx: r,
+      });
+    }
+  }
+
+  if (!detected || foundEntries.length === 0) return null;
+
+  // Use Crystal Reports visual indentation when present so leaf accounts ending in 0 (e.g. 1100020010, 1705000140) are NEVER mistaken for parent rollups!
+  const hasVaryingIndent = new Set(foundEntries.map((e) => e.indent)).size > 1;
+  const allCodes = foundEntries.map((e) => e.code);
+  const leafEntries = foundEntries.filter((e, idx) => {
+    if (!hasVaryingIndent) return !isParentAccountCode(e.code, allCodes);
+    const next = foundEntries[idx + 1];
+    if (!next || next.sheetName !== e.sheetName || next.indent <= e.indent) return true;
+    const prefix = computeAccountPrefix(e.code);
+    const isRealParent = prefix.length > 0 && prefix.length < e.code.length && next.code.startsWith(prefix);
+    return !isRealParent;
+  });
+  const finalEntries = leafEntries.length > 0 ? leafEntries : foundEntries;
+
+  const lines: BalanceSheetLine[] = [];
+  finalEntries.forEach((e) => {
+    if (e.amount === 0) return; // Skip zero unused leaf accounts
+    const sectionHint: BalanceSectionHint = e.code.startsWith('1')
+      ? 'asset'
+      : e.code.startsWith('2')
+        ? 'liability'
+        : e.code.startsWith('3')
+          ? 'equity'
+          : null;
+    // Strict ERP code-level equity override (31*=capital, 33*=reserves, 34*=retained earnings)
+    let category = classifyBalanceCategory(e.label, sectionHint);
+    if (sectionHint === 'equity') {
+      if (e.code.startsWith('31')) category = 'capital';
+      else if (e.code.startsWith('32') || e.code.startsWith('33')) category = 'reserves';
+      else if (e.code.startsWith('34')) category = 'retained_earnings';
+      else if (e.code.startsWith('35')) category = 'period_profit';
+    }
+    // Contra-assets (14xx doubtful debt allowance & 18xx accumulated depreciation) appear POSITIVE on CBOS Liabilities side (2420 / 2440) while Assets are reported GROSS!
+    const isContraAsset =
+      sectionHint === 'asset' &&
+      (category === 'accumulated_depreciation' || category === 'provisions_liability');
+    lines.push({
+      id: `bs-erp-${e.code}-${e.rowIdx}`,
+      label: e.label,
+      category,
+      amount: isContraAsset ? Math.abs(e.amount) : e.amount,
+      originalDisplay: e.display,
+    });
+  });
+
+  return { lines, zeroedBlankNumerics, cleanedNumericCells, rawRowCount };
 }
 
 export async function ingestIncomeStatementFile(file: File): Promise<{
@@ -380,9 +758,28 @@ export async function ingestIncomeStatementFile(file: File): Promise<{
   rawSheets: RawSheetPreview[];
   stats: IngestionStats;
 }> {
+  // First check raw matrix for Crystal Reports / ERP hierarchical format (GLRep021TF, etc.)
+  const rawMatrix = await loadWorkbookSheetsAsMatrix(file);
+  const erpRes = tryParseErpIncomeMatrix(rawMatrix.sheets);
   const { sheets, ignoredBlankRows, ignoredDuplicateHeaders } = await readSpreadsheetAllSheets(file);
-  if (sheets.length === 0) {
+  if (sheets.length === 0 && !erpRes) {
     throw new Error('الملف المرفوع فارغ أو لا يحتوي على بيانات قابلة للقراءة.');
+  }
+
+  if (erpRes && erpRes.lines.length > 0) {
+    return {
+      lines: erpRes.lines,
+      rawSheets: sheets,
+      stats: {
+        fileName: file.name,
+        sheetCount: rawMatrix.sheets.length,
+        rawRowCount: erpRes.rawRowCount,
+        ignoredBlankRows: rawMatrix.ignoredBlankRows,
+        ignoredDuplicateHeaders,
+        zeroedBlankNumerics: erpRes.zeroedBlankNumerics,
+        cleanedNumericCells: erpRes.cleanedNumericCells,
+      },
+    };
   }
 
   let zeroedBlankNumerics = 0;
@@ -449,9 +846,28 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
   rawSheets: RawSheetPreview[];
   stats: IngestionStats;
 }> {
+  // First check raw matrix for Crystal Reports / ERP hierarchical format (GLRep022TF, etc.)
+  const rawMatrix = await loadWorkbookSheetsAsMatrix(file);
+  const erpRes = tryParseErpBalanceMatrix(rawMatrix.sheets);
   const { sheets, ignoredBlankRows, ignoredDuplicateHeaders } = await readSpreadsheetAllSheets(file);
-  if (sheets.length === 0) {
+  if (sheets.length === 0 && !erpRes) {
     throw new Error('الملف المرفوع فارغ أو لا يحتوي على بيانات قابلة للقراءة.');
+  }
+
+  if (erpRes && erpRes.lines.length > 0) {
+    return {
+      lines: erpRes.lines,
+      rawSheets: sheets,
+      stats: {
+        fileName: file.name,
+        sheetCount: rawMatrix.sheets.length,
+        rawRowCount: erpRes.rawRowCount,
+        ignoredBlankRows: rawMatrix.ignoredBlankRows,
+        ignoredDuplicateHeaders,
+        zeroedBlankNumerics: erpRes.zeroedBlankNumerics,
+        cleanedNumericCells: erpRes.cleanedNumericCells,
+      },
+    };
   }
 
   let zeroedBlankNumerics = 0;
@@ -474,7 +890,6 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
 
     let effAmtCol = amtCol;
     if (effAmtCol < 0 && !useDebitCredit) {
-      // Pick first column after labelCol that actually contains numeric data
       const detectedNumCol = sh.headers.findIndex((_, idx) => {
         if (idx === labelCol) return false;
         let numHits = 0;
@@ -493,7 +908,6 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
       const label = String(row[labelCol] ?? '').trim();
       if (!label) return;
 
-      // Update section hint when encountering a heading row
       const nextSection = detectBalanceSection(label);
       const rawAmtStr = useDebitCredit
         ? `${String(row[debitCol] ?? '').trim()}${String(row[creditCol] ?? '').trim()}`
@@ -504,7 +918,6 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
         return;
       }
 
-      // Skip pre-calculated subtotal / grand total / header-only rows to avoid double counting
       if (
         /^(إجمالي|اجمالي|مجموع|جملة|المجموع|صافي الأصول|صافي الأصول الثابتة|total|subtotal|grand total|net fixed assets)/i.test(
           label
@@ -577,14 +990,53 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
   };
 }
 
+function isPlainNumericHeader(label: string): boolean {
+  const s = label.trim();
+  if (!s) return true;
+  if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(s)) return true;
+  if (/^[\d٠-٩.,\s()\-+]+$/.test(s)) return true;
+  return false;
+}
+
+function isPayrollHeaderRow(row: (string | number)[]): boolean {
+  const joined = row.map((c) => String(c ?? '').trim().toLowerCase()).join(' ');
+  const hasName = /اسم|موظف|name/.test(joined);
+  const hasBasic = /أساسي|اساسي|basic/.test(joined);
+  return hasName && hasBasic;
+}
+
+function detectBranchBanner(row: (string | number)[]): string | null {
+  const texts = Array.from(
+    new Set(
+      row
+        .map((c) => String(c ?? '').trim())
+        .filter((t) => t && !isPlainNumericHeader(t) && !/^\[object/.test(t))
+    )
+  );
+  if (texts.length === 1 && texts[0].length >= 3 && texts[0].length <= 60) {
+    const t = texts[0];
+    if (/^(م|#|رقم|[اإ]جمال[يى]|[اإ]لاجمال[يى]|المجموع|جملة|total|التاريخ|الموافق)/i.test(t)) return null;
+    if (/ولاي|نافذ|فرع|مكتب|المركز|الرئاس|المقر|الإدارة|ادارة|الخرطوم|كردفان|الجزيرة|كسلا|بورتسودان|عطبرة|دنقلا|الشمالية|النيل|القضارف/.test(t)) {
+      return t;
+    }
+  }
+  return null;
+}
+
+function isPayrollTotalRowText(text: string): boolean {
+  const norm = text.trim().replace(/ى/g, 'ي').replace(/[أإآ]/g, 'ا');
+  return /^(الاجمالي|اجمالي|المجموع|جملة|الجملة|total|subtotal|الموظف|الاسم|name)/i.test(norm);
+}
+
 export async function ingestPayrollFile(file: File): Promise<{
   employees: PayrollEmployeeRaw[];
   discoveredColumns: CustomPayrollColumn[];
   rawSheets: RawSheetPreview[];
   stats: IngestionStats;
 }> {
+  const rawMatrix = await loadWorkbookSheetsAsMatrix(file);
   const { sheets, ignoredBlankRows, ignoredDuplicateHeaders } = await readSpreadsheetAllSheets(file);
-  if (sheets.length === 0) {
+  if (rawMatrix.sheets.length === 0) {
     throw new Error('ملف المرتبات فارغ أو لا يحتوي على صفوف صالحة.');
   }
 
@@ -597,103 +1049,195 @@ export async function ingestPayrollFile(file: File): Promise<{
   const findCol = (headers: string[], regex: RegExp) =>
     headers.findIndex((h) => regex.test(h.toLowerCase()));
 
-  for (const sh of sheets) {
-    rawRowCount += sh.rows.length;
-    const h = sh.headers;
-    const branchCol = findCol(h, /ولاي|فرع|موقع|branch|state/);
-    const nameCol = findCol(h, /اسم|موظف|name/);
-    const gradeCol = findCol(h, /درج|grade/);
-    const basicCol = findCol(h, /أساسي|اساسي|basic/);
-    const hospCol = findCol(h, /ضياف|hosp/);
-    const housCol = findCol(h, /سكن|hous/);
-    const profCol = findCol(h, /مهني|prof/);
-    const mileCol = findCol(h, /ميل|مواصل|ترحيل|mile/);
-    const colCol = findCol(h, /غلاء|معيش|cost/);
-    const expCol = findCol(h, /مصاريف|نفق|exp/);
-    const childCol = findCol(h, /أطفال|اطفال|child/);
-    const famCol = findCol(h, /عائل|family/);
-    const extraCol = findCol(h, /إضاف|اضاف|أخرى|extra/);
-    const bonusCol = findCol(h, /مكاف|منح|bonus/);
+  // Detect whether this workbook contains multiple historical payroll sheets (e.g. 2026 / 2025 / 2024 / 2023).
+  // If so, ingest ONLY the first active payroll sheet so historical years are never double-counted as duplicates!
+  const payrollSheets = rawMatrix.sheets.filter((rs) =>
+    rs.rows.some((r) => isPayrollHeaderRow(r))
+  );
+  const hasMultipleHistoricalSheets =
+    payrollSheets.length > 1 &&
+    payrollSheets.some((s) => /202\d/.test(s.sheetName));
+  const sheetsToRead = hasMultipleHistoricalSheets
+    ? [payrollSheets[0]]
+    : payrollSheets.length > 0
+      ? payrollSheets
+      : rawMatrix.sheets;
 
-    const matchedCols = new Set(
-      [
-        branchCol,
-        nameCol,
-        gradeCol,
-        basicCol,
-        hospCol,
-        housCol,
-        profCol,
-        mileCol,
-        colCol,
-        expCol,
-        childCol,
-        famCol,
-        extraCol,
-        bonusCol,
-      ].filter((idx) => idx >= 0)
-    );
+  for (const rs of sheetsToRead) {
+    let activeHeaders: string[] = [];
+    let currentBranch = rs.sheetName || 'المركز الرئيسي';
+    let branchCol = -1;
+    let nameCol = -1;
+    let gradeCol = -1;
+    let basicCol = -1;
+    let hospCol = -1;
+    let housCol = -1;
+    let profCol = -1;
+    let mileCol = -1;
+    let colCol = -1;
+    let expCol = -1;
+    let childCol = -1;
+    let famCol = -1;
+    let extraCol = -1;
+    let bonusCol = -1;
+    let extraNumericCols: { idx: number; label: string }[] = [];
+    let extraTextCols: { idx: number; label: string }[] = [];
+    let headerIdxSeen = -1;
 
-    // Preserve EVERY unrecognized column (both extra numeric allowances/deductions AND extra text metadata)
-    const extraNumericCols: { idx: number; label: string }[] = [];
-    const extraTextCols: { idx: number; label: string }[] = [];
-    h.forEach((rawLabel, idx) => {
-      if (matchedCols.has(idx)) return;
-      const lbl = String(rawLabel ?? '').trim();
-      if (!lbl || /^عمود\s*\d+$/.test(lbl)) return;
-      // Skip pure sequence / pre-calculated summary total columns
-      if (/^(م|#|رقم|تسلسل|no\.?|id)$/i.test(lbl)) {
-        extraTextCols.push({ idx, label: lbl });
-        return;
-      }
-      if (/^(جملة|إجمالي|اجمالي|المجموع|الإجمالي|بدل\s*اللبس|التكلفة\s*الشاملة|total|annual|monthly)/i.test(lbl)) {
-        return;
-      }
-      let numHits = 0;
-      let nonEmpty = 0;
-      for (const r of sh.rows.slice(0, 25)) {
-        const raw = String(r[idx] ?? '').trim();
-        if (!raw) continue;
-        nonEmpty++;
-        if (/[0-9٠-٩]/.test(raw) && !/[^\d٠-٩.,\s()\-+ج.س$SDG]/i.test(raw)) numHits++;
-      }
-      if (nonEmpty > 0 && numHits / nonEmpty >= 0.6) {
-        extraNumericCols.push({ idx, label: lbl });
-        if (!discoveredMap.has(lbl)) {
-          discoveredMap.set(lbl, {
-            id: `auto-col-${discoveredMap.size + 1}-${lbl.replace(/\s+/g, '_').slice(0, 20)}`,
-            label: lbl,
-            formula: 'uploaded',
-            includeInMonthly: true,
-          });
+    const configureHeaders = (hdrRow: (string | number)[], rowIdx: number) => {
+      activeHeaders = hdrRow.map((x) => String(x ?? '').trim());
+      headerIdxSeen = rowIdx;
+      branchCol = findCol(activeHeaders, /ولاي|فرع|موقع|branch|state/);
+      nameCol = findCol(activeHeaders, /اسم|موظف|name/);
+      gradeCol = findCol(activeHeaders, /درج|grade/);
+      // Prefer raw "الاساسي" (NOT "الاساسي بعد العلاوة" or "بعد 10%")
+      basicCol = activeHeaders.findIndex((h) => {
+        const l = h.toLowerCase();
+        return /أساسي|اساسي|basic/.test(l) && !/بعد|جديد|after/.test(l);
+      });
+      if (basicCol < 0) basicCol = findCol(activeHeaders, /أساسي|اساسي|basic/);
+      hospCol = activeHeaders.findIndex((h) => /ضياف|hosp/.test(h.toLowerCase()) && !/جديد|بعد/.test(h.toLowerCase()));
+      if (hospCol < 0) hospCol = findCol(activeHeaders, /ضياف|hosp/);
+      housCol = activeHeaders.findIndex((h) => /سكن|hous/.test(h.toLowerCase()) && !/جديد|بعد/.test(h.toLowerCase()));
+      if (housCol < 0) housCol = findCol(activeHeaders, /سكن|hous/);
+      profCol = activeHeaders.findIndex((h) => /مهني|prof/.test(h.toLowerCase()) && !/جديد|بعد/.test(h.toLowerCase()));
+      if (profCol < 0) profCol = findCol(activeHeaders, /مهني|prof/);
+      mileCol = findCol(activeHeaders, /ميل|مواصل|ترحيل|mile/);
+      colCol = findCol(activeHeaders, /غلاء|معيش|cost/);
+      expCol = findCol(activeHeaders, /مصاريف|نفق|exp/);
+      childCol = findCol(activeHeaders, /أطفال|اطفال|child/);
+      famCol = findCol(activeHeaders, /عائل|family/);
+      extraCol = findCol(activeHeaders, /إضاف|اضاف|extra/);
+      bonusCol = findCol(activeHeaders, /مكاف|منح|bonus/);
+
+      const matchedCols = new Set(
+        [
+          branchCol, nameCol, gradeCol, basicCol, hospCol, housCol,
+          profCol, mileCol, colCol, expCol, childCol, famCol, extraCol, bonusCol,
+        ].filter((idx) => idx >= 0)
+      );
+
+      extraNumericCols = [];
+      extraTextCols = [];
+      activeHeaders.forEach((rawLabel, idx) => {
+        if (matchedCols.has(idx)) return;
+        const lbl = rawLabel.trim();
+        if (!lbl || /^عمود\s*\d+$/.test(lbl) || isPlainNumericHeader(lbl) || /^\[object/.test(lbl)) return;
+        if (/^(م|#|رقم|تسلسل|no\.?|id)$/i.test(lbl)) {
+          extraTextCols.push({ idx, label: lbl });
+          return;
         }
-      } else {
-        extraTextCols.push({ idx, label: lbl });
-      }
-    });
+        // Skip calculated subtotal/derived columns from becoming duplicate "uploaded" allowances
+        if (/^(جملة|إجمالي|اجمالي|المجموع|الإجمالي|العلاو|الزياد|الاساسى\s*بعد|الأساسي\s*بعد|بدل\s*اللبس|لبس|علاج|اجاز|اعياد|أعياد|م\s*الحكوم|التكلفة\s*الشاملة|المرتب\s*(الشهر|سنو)|امرتب|اجتماعي|ض\.?\s*المرتب|السابق|ال\s*\d+%|total|annual|monthly)/i.test(lbl)) {
+          extraTextCols.push({ idx, label: lbl });
+          return;
+        }
+        if (/جديد|بعد\s*(ال\s*)?\d+%/.test(lbl)) {
+          extraTextCols.push({ idx, label: lbl });
+          return;
+        }
+        // Peek upcoming rows to see whether this unrecognized column is numeric
+        const sampleRows = rs.rows.slice(rowIdx + 1, rowIdx + 20);
+        let numHits = 0;
+        let nonEmpty = 0;
+        for (const sr of sampleRows) {
+          if (isPayrollHeaderRow(sr)) break;
+          const raw = String(sr[idx] ?? '').trim();
+          if (!raw) continue;
+          nonEmpty++;
+          if (/[0-9٠-٩]/.test(raw) && !/[^\d٠-٩.,\s()\-+ج.س$SDG]/i.test(raw)) numHits++;
+        }
+        if (nonEmpty > 0 && numHits / nonEmpty >= 0.6) {
+          extraNumericCols.push({ idx, label: lbl });
+          if (!discoveredMap.has(lbl)) {
+            discoveredMap.set(lbl, {
+              id: `auto-col-${discoveredMap.size + 1}-${lbl.replace(/\s+/g, '_').slice(0, 20)}`,
+              label: lbl,
+              formula: 'uploaded',
+              includeInMonthly: true,
+            });
+          }
+        } else {
+          extraTextCols.push({ idx, label: lbl });
+        }
+      });
+    };
 
     const readNum = (row: (string | number)[], col: number): number => {
-      if (col < 0) return 0;
+      if (col < 0 || col >= row.length) return 0;
       const p = cleanNumericCell(row[col]);
       if (p.wasBlank) zeroedBlankNumerics++;
       if (p.wasCleaned) cleanedNumericCells++;
       return p.num;
     };
 
-    sh.rows.forEach((row, rIdx) => {
+    let blockStartEmpIdx = employees.length;
+
+    for (let rIdx = 0; rIdx < rs.rows.length; rIdx++) {
+      const row = rs.rows[rIdx];
+      if (!row || row.length === 0) continue;
+      rawRowCount++;
+
+      // Check for a new (or repeated per-branch) payroll header row
+      if (isPayrollHeaderRow(row)) {
+        configureHeaders(row, rIdx);
+        blockStartEmpIdx = employees.length;
+        continue;
+      }
+
+      // Check for branch banner row (e.g. "الولاية الشمالية" / "نافذة نهر النيل" / "الرئاسة")
+      const banner = detectBranchBanner(row);
+      if (banner) {
+        currentBranch = banner;
+        continue;
+      }
+
+      if (headerIdxSeen < 0) continue; // Ignore company title block above first header
+
+      const firstCellText = String(row[0] ?? '').trim();
       const name = String(nameCol >= 0 ? row[nameCol] ?? '' : row[1] ?? '').trim();
-      if (!name || /^(إجمالي|اجمالي|المجموع|total)/i.test(name)) return;
+
+      // Detect footer total rows that ALSO carry the branch name (e.g. col0: "نافذة شمال كردفان" | col1: "اجمالي")
+      if (isPayrollTotalRowText(name)) {
+        if (
+          firstCellText &&
+          !isPlainNumericHeader(firstCellText) &&
+          /ولاي|نافذ|فرع|مكتب|الرئاس|المركز|الإدارة|ادارة|كردفان|الجزيرة|الشمالية|النيل|القضارف/.test(firstCellText)
+        ) {
+          for (let ei = blockStartEmpIdx; ei < employees.length; ei++) {
+            employees[ei].branch = firstCellText;
+          }
+          currentBranch = firstCellText;
+        }
+        continue;
+      }
+      if (!name) continue;
+      if (isPlainNumericHeader(name)) continue;
+
+      const effBasicCol = basicCol >= 0 ? basicCol : 3;
+      let basicVal = readNum(row, effBasicCol);
+      const grade = gradeCol >= 0 ? String(row[gradeCol] ?? '').trim() : '';
+      // Safeguard for shifted payroll rows (e.g. HQ block where basic sits one column right in "العلاوه")
+      let colShift = 0;
+      if (basicVal === 0 && grade && effBasicCol + 1 < row.length) {
+        const nextVal = cleanNumericCell(row[effBasicCol + 1]).num;
+        if (nextVal > 0) {
+          basicVal = nextVal;
+          colShift = 1;
+        }
+      }
+      // Skip stray non-employee footer rows with no basic salary and no grade
+      if (basicVal === 0 && !grade) continue;
 
       const branch =
         branchCol >= 0 && String(row[branchCol] ?? '').trim()
           ? String(row[branchCol]).trim()
-          : sh.sheetName || 'المركز الرئيسي';
-      const grade = gradeCol >= 0 ? String(row[gradeCol] ?? '').trim() : '';
+          : currentBranch;
 
       const extraMeta: Record<string, string> = {};
       for (const tc of extraTextCols) {
         const val = String(row[tc.idx] ?? '').trim();
-        if (val) extraMeta[tc.label] = val;
+        if (val && val !== '[object Object]') extraMeta[tc.label] = val;
       }
       for (const nc of extraNumericCols) {
         const parsed = cleanNumericCell(row[nc.idx]);
@@ -701,25 +1245,26 @@ export async function ingestPayrollFile(file: File): Promise<{
         extraMeta[nc.label] = String(parsed.num);
       }
 
+      const effCol = (c: number) => (c >= 0 ? c + colShift : -1);
       employees.push({
-        id: `emp-up-${sh.sheetName}-${rIdx}-${Date.now()}`,
+        id: `emp-up-${rs.sheetName}-${rIdx}-${Date.now()}`,
         branch,
         name,
         grade,
-        basic: readNum(row, basicCol >= 0 ? basicCol : 3),
-        hospitality: readNum(row, hospCol),
-        housing: readNum(row, housCol),
-        professional: readNum(row, profCol),
-        mileage: readNum(row, mileCol),
-        costOfLiving: readNum(row, colCol),
-        expenses: readNum(row, expCol),
-        childrenAllowance: readNum(row, childCol),
-        familyAllowance: readNum(row, famCol),
-        extraAllowances: readNum(row, extraCol),
-        annualBonus: readNum(row, bonusCol),
+        basic: basicVal,
+        hospitality: readNum(row, effCol(hospCol)),
+        housing: readNum(row, effCol(housCol)),
+        professional: readNum(row, effCol(profCol)),
+        mileage: readNum(row, effCol(mileCol)),
+        costOfLiving: readNum(row, effCol(colCol)),
+        expenses: readNum(row, effCol(expCol)),
+        childrenAllowance: readNum(row, effCol(childCol)),
+        familyAllowance: readNum(row, effCol(famCol)),
+        extraAllowances: readNum(row, effCol(extraCol)),
+        annualBonus: readNum(row, effCol(bonusCol)),
         ...(Object.keys(extraMeta).length > 0 ? { extraMeta } : {}),
       });
-    });
+    }
   }
 
   return {
@@ -728,7 +1273,7 @@ export async function ingestPayrollFile(file: File): Promise<{
     rawSheets: sheets,
     stats: {
       fileName: file.name,
-      sheetCount: sheets.length,
+      sheetCount: sheetsToRead.length,
       rawRowCount,
       ignoredBlankRows,
       ignoredDuplicateHeaders,

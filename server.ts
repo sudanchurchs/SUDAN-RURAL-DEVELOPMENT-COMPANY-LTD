@@ -160,6 +160,64 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   // Persistent filesystem storage for user-uploaded reference templates
+  // Mirrored to public/templates/ with manifest.json so GitHub Pages static builds include them too.
+  const PUBLIC_TEMPLATES_DIR = path.resolve(__dirname, 'public', 'templates');
+
+  const rebuildPublicTemplatesManifest = () => {
+    ensureTemplatesDir();
+    if (!fs.existsSync(PUBLIC_TEMPLATES_DIR)) {
+      fs.mkdirSync(PUBLIC_TEMPLATES_DIR, { recursive: true });
+    }
+    const list: unknown[] = [];
+    for (const slot of ALLOWED_TEMPLATE_SLOTS) {
+      const metaPath = path.join(TEMPLATES_DIR, `${slot}.meta.json`);
+      const xlsxPath = path.join(TEMPLATES_DIR, `${slot}.xlsx`);
+      if (fs.existsSync(metaPath) && fs.existsSync(xlsxPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+          const origPath = path.join(TEMPLATES_DIR, `${slot}.orig.bin`);
+          const hasOrig = fs.existsSync(origPath);
+          const compactMeta = {
+            ...meta,
+            previewSheets: Array.isArray(meta.previewSheets)
+              ? meta.previewSheets.map((sh: { sheetName?: string; headers?: unknown[]; rows?: unknown[][] }) => ({
+                  sheetName: sh.sheetName,
+                  headers: Array.isArray(sh.headers) ? sh.headers.slice(0, 25) : [],
+                  rows: Array.isArray(sh.rows)
+                    ? sh.rows.slice(0, 15).map((r) => (Array.isArray(r) ? r.slice(0, 25) : []))
+                    : [],
+                }))
+              : [],
+          };
+          fs.copyFileSync(xlsxPath, path.join(PUBLIC_TEMPLATES_DIR, `${slot}.xlsx`));
+          if (hasOrig) {
+            fs.copyFileSync(origPath, path.join(PUBLIC_TEMPLATES_DIR, `${slot}.orig.bin`));
+          } else if (fs.existsSync(path.join(PUBLIC_TEMPLATES_DIR, `${slot}.orig.bin`))) {
+            fs.unlinkSync(path.join(PUBLIC_TEMPLATES_DIR, `${slot}.orig.bin`));
+          }
+          fs.writeFileSync(
+            path.join(PUBLIC_TEMPLATES_DIR, `${slot}.meta.json`),
+            JSON.stringify(compactMeta),
+            'utf8'
+          );
+          list.push({ ...compactMeta, hasOrig });
+        } catch {
+          // skip corrupted metadata file
+        }
+      } else {
+        for (const ext of ['.meta.json', '.xlsx', '.orig.bin']) {
+          const p = path.join(PUBLIC_TEMPLATES_DIR, `${slot}${ext}`);
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        }
+      }
+    }
+    fs.writeFileSync(
+      path.join(PUBLIC_TEMPLATES_DIR, 'manifest.json'),
+      JSON.stringify({ templates: list }, null, 2),
+      'utf8'
+    );
+  };
+
   app.get('/api/templates', (_req, res) => {
     try {
       ensureTemplatesDir();
@@ -224,6 +282,7 @@ async function startServer() {
         JSON.stringify({ ...meta, slot }, null, 2),
         'utf8'
       );
+      rebuildPublicTemplatesManifest();
       res.json({ ok: true, slot, savedBytes: xlsxBuf.byteLength });
     } catch (err: unknown) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر حفظ النموذج على الخادم.' });
@@ -238,6 +297,7 @@ async function startServer() {
         const p = path.join(TEMPLATES_DIR, `${slot}${ext}`);
         if (fs.existsSync(p)) fs.unlinkSync(p);
       }
+      rebuildPublicTemplatesManifest();
       res.json({ ok: true, slot });
     } catch (err: unknown) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر حذف النموذج.' });
@@ -253,6 +313,7 @@ async function startServer() {
           if (fs.existsSync(p)) fs.unlinkSync(p);
         }
       }
+      rebuildPublicTemplatesManifest();
       res.json({ ok: true });
     } catch (err: unknown) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر مسح النماذج.' });

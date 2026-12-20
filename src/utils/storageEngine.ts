@@ -476,7 +476,27 @@ export async function listTemplates(): Promise<TemplateMeta[]> {
       }
     }
   } catch {
-    // Static host or offline — IndexedDB copy is returned
+    // Static host or offline
+  }
+
+  // Static bundled fallback (GitHub Pages: ./templates/manifest.json)
+  if (bySlot.size < 5) {
+    try {
+      const res = await fetch('./templates/manifest.json');
+      if (res.ok) {
+        const payload = (await res.json()) as { templates?: (TemplateMeta & { hasOrig?: boolean })[] };
+        if (Array.isArray(payload.templates)) {
+          for (const meta of payload.templates) {
+            if (meta && meta.slot && !bySlot.has(meta.slot)) {
+              const { hasOrig: _ho, ...clean } = meta;
+              bySlot.set(clean.slot, clean);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore if manifest not present
+    }
   }
 
   return Array.from(bySlot.values());
@@ -500,22 +520,47 @@ export async function getTemplateRecord(slot: TemplateSlotId): Promise<SavedTemp
 
   try {
     const res = await fetch(`/api/templates/${encodeURIComponent(slot)}`);
-    if (!res.ok) return null;
-    const payload = (await res.json()) as {
-      ok?: boolean;
-      meta?: TemplateMeta;
-      dataBase64?: string;
-      originalDataBase64?: string;
-    };
-    if (!payload.ok || !payload.meta || !payload.dataBase64) return null;
-    const rec: SavedTemplateRecord = {
-      ...payload.meta,
-      slot,
-      data: base64ToArrayBuffer(payload.dataBase64),
-      originalData: payload.originalDataBase64
-        ? base64ToArrayBuffer(payload.originalDataBase64)
-        : undefined,
-    };
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        meta?: TemplateMeta;
+        dataBase64?: string;
+        originalDataBase64?: string;
+      };
+      if (payload.ok && payload.meta && payload.dataBase64) {
+        const rec: SavedTemplateRecord = {
+          ...payload.meta,
+          slot,
+          data: base64ToArrayBuffer(payload.dataBase64),
+          originalData: payload.originalDataBase64
+            ? base64ToArrayBuffer(payload.originalDataBase64)
+            : undefined,
+        };
+        void saveTemplateToIdbOnly(rec);
+        return rec;
+      }
+    }
+  } catch {
+    // try static bundled copy
+  }
+
+  // Static bundled fallback (GitHub Pages: ./templates/<slot>.xlsx)
+  try {
+    const metaRes = await fetch(`./templates/${encodeURIComponent(slot)}.meta.json`);
+    const dataRes = await fetch(`./templates/${encodeURIComponent(slot)}.xlsx`);
+    if (!metaRes.ok || !dataRes.ok) return null;
+    const meta = (await metaRes.json()) as TemplateMeta;
+    const data = await dataRes.arrayBuffer();
+    let originalData: ArrayBuffer | undefined;
+    try {
+      if (meta.isNativeXlsx === false) {
+        const origRes = await fetch(`./templates/${encodeURIComponent(slot)}.orig.bin`);
+        if (origRes.ok) originalData = await origRes.arrayBuffer();
+      }
+    } catch {
+      // ignore missing optional original binary
+    }
+    const rec: SavedTemplateRecord = { ...meta, slot, data, originalData };
     void saveTemplateToIdbOnly(rec);
     return rec;
   } catch {
