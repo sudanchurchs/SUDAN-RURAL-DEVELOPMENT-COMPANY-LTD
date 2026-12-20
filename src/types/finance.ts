@@ -1,8 +1,13 @@
+const APP_BASE_URL =
+  typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+    ? import.meta.env.BASE_URL
+    : './';
+
 export const COMPANY_INFO = {
   nameAr: 'شركة التنمية الريفية السودانية المحدودة',
   nameEn: 'SUDAN RURAL DEVELOPMENT COMPANY LTD.',
   currency: 'ج.س',
-  logoPath: '/assets/aistudio/544279_537916506231472_2087755218_n_ebfbe561.jpg',
+  logoPath: `${APP_BASE_URL}assets/aistudio/544279_537916506231472_2087755218_n_ebfbe561.jpg`,
 };
 
 export type ActiveTab =
@@ -359,11 +364,25 @@ export interface BudgetLineRow {
 export interface AnalyticalTableReport {
   id: string;
   tableTitle: string;
-  scope: 'payroll_total' | 'branch' | 'human_capital' | 'revenue_budget' | 'expense_budget' | 'monthly_returns' | 'balance_sheet' | 'custom';
+  scope:
+    | 'payroll_total'
+    | 'branch'
+    | 'human_capital'
+    | 'revenue_budget'
+    | 'expense_budget'
+    | 'monthly_returns'
+    | 'balance_sheet'
+    | 'uploaded_table'
+    | 'custom';
+  sourceFileName?: string;
   kpis: { label: string; value: string }[];
   narrative: string;
   topDrivers: string[];
   auditNotesAndRecommendations: string[];
+  tableData?: {
+    headers: string[];
+    rows: (string | number)[][];
+  };
 }
 
 export interface Pipeline5Output {

@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileSpreadsheet,
   Plus,
   Printer,
@@ -24,6 +26,7 @@ import { exportPipeline2Excel } from '../utils/excelExport';
 interface Pipeline2ViewProps {
   p2: Pipeline2Output;
   periodLabel: string;
+  onPeriodChange: (v: string) => void;
   onUpdateLine: (id: string, patch: Partial<BalanceSheetLine>) => void;
   onAddLine: (line: BalanceSheetLine) => void;
   onDeleteLine: (id: string) => void;
@@ -33,11 +36,13 @@ interface Pipeline2ViewProps {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const fmt = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt = (n: number) =>
+  n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export function Pipeline2View({
   p2,
   periodLabel,
+  onPeriodChange,
   onUpdateLine,
   onAddLine,
   onDeleteLine,
@@ -46,6 +51,7 @@ export function Pipeline2View({
   stats,
   onNotify,
 }: Pipeline2ViewProps) {
+  const [expandedCat, setExpandedCat] = useState<string | null>(null);
   const [showCompare, setShowCompare] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -63,6 +69,66 @@ export function Pipeline2View({
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
     }
+  };
+
+  const pct = (value: number) =>
+    p2.totalAssets > 0 ? `${((value / p2.totalAssets) * 100).toFixed(2)}%` : '—';
+
+  const renderCategoryRow = (
+    category: BalanceCategory,
+    label: string,
+    amount: number,
+    isContra = false
+  ) => {
+    const items = p2.lines.filter((l) => l.category === category);
+    const isExpanded = expandedCat === category;
+    return (
+      <tr key={category} className="hover:bg-slate-50">
+        <td className="px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setExpandedCat(isExpanded ? null : category)}
+            className={`flex items-center gap-1.5 font-semibold cursor-pointer text-right ${
+              isContra ? 'text-[#DC2626]' : 'text-[#0B1F3A]'
+            }`}
+          >
+            {isExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[#8C6A1D] shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+            <span>{label}</span>
+            <span className="text-[10px] text-slate-400 tabular-nums">({items.length})</span>
+          </button>
+          {isExpanded && items.length > 0 && (
+            <ul className="mt-1.5 pr-5 space-y-0.5 text-[11px] text-slate-600">
+              {items.map((it) => (
+                <li key={it.id} className="flex items-center justify-between gap-2">
+                  <span>• {it.label}</span>
+                  <span dir="ltr" className="font-mono tabular-nums">
+                    {fmt(it.amount)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </td>
+        <td
+          dir="ltr"
+          className={`px-3 py-2 text-left font-mono tabular-nums whitespace-nowrap font-semibold ${
+            isContra ? 'text-[#DC2626]' : ''
+          }`}
+        >
+          {isContra ? `(${fmt(Math.abs(amount))})` : fmt(amount)}
+        </td>
+        <td
+          dir="ltr"
+          className="px-3 py-2 text-left font-mono tabular-nums whitespace-nowrap text-slate-600"
+        >
+          {pct(isContra ? -Math.abs(amount) : amount)}
+        </td>
+      </tr>
+    );
   };
 
   const originalTable = (
@@ -115,6 +181,7 @@ export function Pipeline2View({
                     type="button"
                     onClick={() => onDeleteLine(l.id)}
                     className="text-slate-400 hover:text-[#DC2626] cursor-pointer"
+                    title="حذف البند"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -144,26 +211,6 @@ export function Pipeline2View({
 
   const outputTable = (
     <div className="space-y-3">
-      {/* Audit Balance Check Banner */}
-      <div
-        className={`rounded-lg px-4 py-3 text-xs font-extrabold flex flex-wrap items-center justify-between gap-2 border ${
-          p2.isBalanced
-            ? 'bg-[#ECFDF5] text-[#047857] border-emerald-300'
-            : 'bg-[#FEF2F2] text-[#DC2626] border-red-300'
-        }`}
-      >
-        <span className="flex items-center gap-2">
-          {p2.isBalanced ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-          {p2.isBalanced
-            ? 'معادلة التوازن المحاسبي: متوازن ومطابق تماماً'
-            : 'تنبيه حرج: الميزانية غير متوازنة!'}
-        </span>
-        <span className="tabular-nums whitespace-nowrap">
-          الفرق: <span dir="ltr" className="font-mono">{fmt(p2.balanceDiff)}</span>{' '}
-          {COMPANY_INFO.currency}
-        </span>
-      </div>
-
       {/* 3 Financial Ratios */}
       <div className="grid grid-cols-3 gap-2.5 text-center">
         <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
@@ -186,44 +233,95 @@ export function Pipeline2View({
         </div>
       </div>
 
-      {/* Structured CB Return Table */}
+      {/* Structured Central Bank of Sudan Return Table — Matches Pipeline 1 Design */}
       <div className="table-scroll overflow-x-auto border border-slate-200 rounded-lg">
         <table className="w-full text-xs">
           <thead className="bg-[#0B1F3A] text-white">
             <tr>
-              <th className="px-3 py-2 text-right font-bold">البند / الكتلة</th>
-              <th className="px-3 py-2 text-left font-bold whitespace-nowrap">القيمة</th>
+              <th className="px-3 py-2.5 text-right font-bold">بند الراجعة الشهرية — المركز المالي</th>
+              <th className="px-3 py-2.5 text-left font-bold whitespace-nowrap">القيمة</th>
+              <th className="px-3 py-2.5 text-left font-bold whitespace-nowrap">رأسي %</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            <tr className="bg-[#F8F0DC]/60 font-bold text-[#0B1F3A]"><td className="px-3 py-1.5" colSpan={2}>أولاً: الأصول</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">النقدية بالخزينة والبنوك</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.cashAndBanks)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الأرصدة لدى البنك المركزي</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.centralBankBalances)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">المدينون والذمم</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.receivables)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الاستثمارات والتمويل</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.investments)}</td></tr>
-            <tr className="bg-slate-100 font-bold"><td className="px-3 py-1.5">إجمالي الأصول المتداولة</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.totalCurrentAssets)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الأصول الثابتة بالتكلفة</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.grossFixedAssets)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6 text-[#DC2626]">يُطرح: مجمع الإهلاك</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono text-[#DC2626]">({fmt(p2.accumulatedDepreciation)})</td></tr>
-            <tr className="bg-slate-100 font-bold"><td className="px-3 py-1.5">صافي الأصول الثابتة</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.netFixedAssets)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">أصول أخرى</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.otherAssets)}</td></tr>
-            <tr className="bg-[#ECFDF5] font-extrabold text-[#0B1F3A] border-t-2 border-[#0B1F3A]"><td className="px-3 py-2">إجمالي الأصول</td><td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(p2.totalAssets)}</td></tr>
+            <tr className="bg-[#F8F0DC] font-extrabold text-[#0B1F3A]">
+              <td className="px-3 py-1.5" colSpan={3}>أولاً: الأصول</td>
+            </tr>
+            {renderCategoryRow('current_asset_cash', 'النقدية بالخزينة والبنوك', p2.cashAndBanks)}
+            {renderCategoryRow('current_asset_cb', 'الأرصدة لدى البنك المركزي', p2.centralBankBalances)}
+            {renderCategoryRow('current_asset_receivables', 'المدينون والذمم', p2.receivables)}
+            {renderCategoryRow('investment_asset', 'الاستثمارات والتمويل', p2.investments)}
+            <tr className="bg-slate-100 font-bold text-[#0B1F3A]">
+              <td className="px-3 py-2">إجمالي الأصول المتداولة</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{fmt(p2.totalCurrentAssets)}</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{pct(p2.totalCurrentAssets)}</td>
+            </tr>
+            {renderCategoryRow('fixed_asset_gross', 'الأصول الثابتة بالتكلفة', p2.grossFixedAssets)}
+            {renderCategoryRow('accumulated_depreciation', 'يُطرح: مجمع الإهلاك', p2.accumulatedDepreciation, true)}
+            <tr className="bg-slate-100 font-bold text-[#0B1F3A]">
+              <td className="px-3 py-2">صافي الأصول الثابتة</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{fmt(p2.netFixedAssets)}</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{pct(p2.netFixedAssets)}</td>
+            </tr>
+            {renderCategoryRow('other_asset', 'أصول أخرى', p2.otherAssets)}
+            <tr className="bg-[#ECFDF5] font-extrabold text-[#047857] border-t-2 border-[#0B1F3A]">
+              <td className="px-3 py-2.5">إجمالي الأصول</td>
+              <td dir="ltr" className="px-3 py-2.5 text-left font-mono tabular-nums">{fmt(p2.totalAssets)}</td>
+              <td dir="ltr" className="px-3 py-2.5 text-left font-mono">100.00%</td>
+            </tr>
 
-            <tr className="bg-[#F8F0DC]/60 font-bold text-[#0B1F3A]"><td className="px-3 py-1.5" colSpan={2}>ثانياً: الخصوم / الالتزامات</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الدائنون والالتزامات قصيرة الأجل</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.currentLiabilities)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">المخصصات</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.provisionsLiabilities)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">التزامات طويلة الأجل</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.longTermLiabilities)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">خصوم أخرى</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.otherLiabilities)}</td></tr>
-            <tr className="bg-slate-100 font-bold"><td className="px-3 py-1.5">إجمالي الخصوم</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.totalLiabilities)}</td></tr>
+            <tr className="bg-[#F8F0DC] font-extrabold text-[#0B1F3A]">
+              <td className="px-3 py-1.5" colSpan={3}>ثانياً: الخصوم / الالتزامات</td>
+            </tr>
+            {renderCategoryRow('current_liability', 'الدائنون والالتزامات قصيرة الأجل', p2.currentLiabilities)}
+            {renderCategoryRow('provisions_liability', 'المخصصات', p2.provisionsLiabilities)}
+            {renderCategoryRow('long_term_liability', 'التزامات طويلة الأجل', p2.longTermLiabilities)}
+            {renderCategoryRow('other_liability', 'خصوم أخرى', p2.otherLiabilities)}
+            <tr className="bg-slate-100 font-bold text-[#0B1F3A]">
+              <td className="px-3 py-2">إجمالي الخصوم</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{fmt(p2.totalLiabilities)}</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{pct(p2.totalLiabilities)}</td>
+            </tr>
 
-            <tr className="bg-[#F8F0DC]/60 font-bold text-[#0B1F3A]"><td className="px-3 py-1.5" colSpan={2}>ثالثاً: حقوق الملكية</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">رأس المال المدفوع</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.paidUpCapital)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الاحتياطيات القانونية والعامة</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.reserves)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">الأرباح المرحلة</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.retainedEarnings)}</td></tr>
-            <tr><td className="px-3 py-1.5 pr-6">أرباح / خسائر الفترة الحالية</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.periodProfit)}</td></tr>
-            <tr className="bg-slate-100 font-bold"><td className="px-3 py-1.5">إجمالي حقوق الملكية</td><td dir="ltr" className="px-3 py-1.5 text-left font-mono">{fmt(p2.totalEquity)}</td></tr>
-            <tr className="bg-[#F8F0DC] font-extrabold text-[#0B1F3A] border-t-2 border-[#0B1F3A]"><td className="px-3 py-2">إجمالي الخصوم وحقوق الملكية</td><td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(p2.totalLiabilitiesAndEquity)}</td></tr>
+            <tr className="bg-[#F8F0DC] font-extrabold text-[#0B1F3A]">
+              <td className="px-3 py-1.5" colSpan={3}>ثالثاً: حقوق الملكية</td>
+            </tr>
+            {renderCategoryRow('capital', 'رأس المال المدفوع', p2.paidUpCapital)}
+            {renderCategoryRow('reserves', 'الاحتياطيات القانونية والعامة', p2.reserves)}
+            {renderCategoryRow('retained_earnings', 'الأرباح المرحلة', p2.retainedEarnings)}
+            {renderCategoryRow('period_profit', 'أرباح / خسائر الفترة الحالية', p2.periodProfit)}
+            <tr className="bg-slate-100 font-bold text-[#0B1F3A]">
+              <td className="px-3 py-2">إجمالي حقوق الملكية</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{fmt(p2.totalEquity)}</td>
+              <td dir="ltr" className="px-3 py-2 text-left font-mono tabular-nums">{pct(p2.totalEquity)}</td>
+            </tr>
+            <tr className="bg-[#F8F0DC] font-extrabold text-[#0B1F3A] border-t-2 border-[#0B1F3A]">
+              <td className="px-3 py-2.5">إجمالي الخصوم وحقوق الملكية</td>
+              <td dir="ltr" className="px-3 py-2.5 text-left font-mono tabular-nums">{fmt(p2.totalLiabilitiesAndEquity)}</td>
+              <td dir="ltr" className="px-3 py-2.5 text-left font-mono tabular-nums">{pct(p2.totalLiabilitiesAndEquity)}</td>
+            </tr>
           </tbody>
         </table>
+      </div>
+
+      {/* Mandatory Balance Check Banner — Matches Pipeline 1 */}
+      <div
+        className={`rounded-lg px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border ${
+          p2.isBalanced
+            ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
+            : 'bg-[#FEF2F2] text-[#DC2626] border-red-200'
+        }`}
+      >
+        <span className="flex items-center gap-1.5">
+          {p2.isBalanced ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+          {p2.isBalanced
+            ? 'فحص مطابقة التوازن المحاسبي (الأصول - الخصوم وحقوق الملكية)'
+            : 'تنبيه حرج: الميزانية غير متوازنة!'}
+        </span>
+        <span className="tabular-nums whitespace-nowrap">
+          <span dir="ltr" className="font-mono">{fmt(p2.balanceDiff)}</span>{' '}
+          {COMPANY_INFO.currency}
+        </span>
       </div>
     </div>
   );
@@ -238,14 +336,27 @@ export function Pipeline2View({
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm">
         <div>
           <h2 className="text-sm sm:text-base font-extrabold text-[#0B1F3A]">
-            تحويل الميزانية العمومية ➔ الرواجع الشهرية للبنك المركزي
+            تحويل الميزانية / المركز المالي ➔ الرواجع الشهرية للبنك المركزي
           </h2>
           <p className="text-xs text-slate-600 mt-0.5">
-            تصنيف آلي للأصول والخصوم وحقوق الملكية مع فحص التوازن والنسب المالية لحظياً.
+            ارفع ملف الميزانية أو المركز المالي (Excel/CSV) ليتم تصنيفه تلقائياً بنفس تصميم راجعة بنك السودان مع التحليل الرأسي والتصدير.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleFile(e)} className="hidden" />
+          <input
+            type="text"
+            value={periodLabel}
+            onChange={(e) => onPeriodChange(e.target.value)}
+            aria-label="الشهر والسنة"
+            className="w-32 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+          />
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => void handleFile(e)}
+            className="hidden"
+          />
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
@@ -282,8 +393,8 @@ export function Pipeline2View({
 
       {showCompare ? (
         <SideBySideComparison
-          originalTitle="بنود الميزانية العمومية الأصلية (قابلة للتعديل)"
-          outputTitle="راجعة المركز المالي وفحص التوازن"
+          originalTitle="الملف الأصلي / بنود الميزانية العمومية (قابلة للتعديل)"
+          outputTitle="الرواجع الشهرية الناتجة (المركز المالي)"
           rawSheets={rawSheets}
           stats={stats}
           originalFallback={originalTable}

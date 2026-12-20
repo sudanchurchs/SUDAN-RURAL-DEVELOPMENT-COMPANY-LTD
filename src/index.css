@@ -127,6 +127,16 @@
   .print-break-inside-avoid {
     page-break-inside: avoid;
   }
+
+  .print-single-mode .print-hide-in-single {
+    display: none !important;
+  }
+
+  .print-single-mode .print-single-target {
+    grid-column: 1 / -1 !important;
+    width: 100% !important;
+    break-inside: avoid;
+  }
 }
 
 .print-only {

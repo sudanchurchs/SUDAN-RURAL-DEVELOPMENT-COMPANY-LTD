@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type {
+  AnalyticalTableReport,
   BalanceCategory,
   BalanceSheetLine,
   IncomeCategory,
@@ -98,6 +99,12 @@ export async function readSpreadsheetAllSheets(file: File): Promise<{
     };
   }
 
+  if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
+    throw new Error(
+      'تنسيق Excel القديم (.xls) غير مدعوم مباشرة في المتصفح. يرجى فتح الملف في Excel وحفظه بصيغة .xlsx أو .csv ثم إعادة رفعه.'
+    );
+  }
+
   const buf = await file.arrayBuffer();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf);
@@ -172,22 +179,93 @@ export function classifyIncomeCategory(label: string): IncomeCategory {
   return 'other_expense';
 }
 
-export function classifyBalanceCategory(label: string): BalanceCategory {
+type BalanceSectionHint = 'asset' | 'liability' | 'equity' | null;
+
+function detectBalanceSection(label: string): BalanceSectionHint {
   const s = label.toLowerCase();
-  if (/مجمع.*إهلاك|مجمع.*اهلاك|accumulated/.test(s)) return 'accumulated_depreciation';
-  if (/نقد|خزين|صندوق|بنوك محلية|cash|bank/.test(s)) return 'current_asset_cash';
-  if (/بنك مركزي|مركزي|central bank|reserve/.test(s)) return 'current_asset_cb';
-  if (/مدين|ذمم مدين|مستحق لنا|مقدم|receivab/.test(s)) return 'current_asset_receivables';
-  if (/استثمار|محفظة|تمويل|سلف|invest|portfolio|loan/.test(s)) return 'investment_asset';
-  if (/أصل ثابت|أصول ثابت|اصول ثابت|عقار|سيار|مركب|أجهز|أثاث|fixed asset|property|equipment/.test(s)) return 'fixed_asset_gross';
-  if (/أصول أخرى|اصول اخرى|تحت التنفيذ|other asset/.test(s)) return 'other_asset';
-  if (/مخصص|provision/.test(s)) return 'provisions_liability';
-  if (/طويل.*الأجل|طويل.*الاجل|قروض طويلة|long.?term/.test(s)) return 'long_term_liability';
-  if (/دائن|ذمم دائن|التزام.*قصير|قصيرة الأجل|ودائع عملاء|payable|current liabilit/.test(s)) return 'current_liability';
-  if (/رأس المال|راس المال|capital/.test(s)) return 'capital';
-  if (/احتياط|reserve/.test(s)) return 'reserves';
-  if (/أرباح مرحلة|ارباح مرحلة|مدور|retained/.test(s)) return 'retained_earnings';
-  if (/ربح الفترة|خسارة الفترة|أرباح الفترة|صافي ربح|period profit|net income/.test(s)) return 'period_profit';
+  if (/حقوق\s*الملكي|equity|shareholders/.test(s)) return 'equity';
+  if (/الخصوم|الالتزامات|المطلوبات|liabilit/.test(s)) return 'liability';
+  if (/الأصول|الاصول|الموجودات|assets/.test(s)) return 'asset';
+  return null;
+}
+
+function findLabelCol(headers: string[]): number {
+  const hLower = headers.map((h) => h.toLowerCase().trim());
+  const isCodeCol = (h: string) =>
+    /^(م|#|no\.?|id|code|رقم|كود|رمز|تسلسل)$|رقم\s*الحساب|كود\s*الحساب|account\s*(no|code|id)/.test(h);
+
+  const exactLabel = hLower.findIndex(
+    (h) => !isCodeCol(h) && /اسم\s*الحساب|اسم\s*البند|البيان|البند|الوصف|description|account\s*name|item|particular/.test(h)
+  );
+  if (exactLabel >= 0) return exactLabel;
+
+  const nonCode = hLower.findIndex(
+    (h) => !isCodeCol(h) && /اسم|حساب|بيان|بند|وصف|name|account|label/.test(h)
+  );
+  if (nonCode >= 0) return nonCode;
+
+  const firstNonCode = hLower.findIndex((h) => !isCodeCol(h));
+  return firstNonCode >= 0 ? firstNonCode : 0;
+}
+
+export function classifyBalanceCategory(
+  label: string,
+  sectionHint: BalanceSectionHint = null
+): BalanceCategory {
+  const s = label.toLowerCase();
+  // 1. Contra-asset & Central Bank MUST be matched before cash/fixed-assets/reserves
+  if (/مجمع.*إهلاك|مجمع.*اهلاك|مجمع.*استهلاك|استهلاك\s*متراكم|accumulated\s*(depr|amort)/.test(s)) {
+    return 'accumulated_depreciation';
+  }
+  if (/بنك\s*مركزي|البنك\s*المركزي|المركزي|مطلوبات\s*من\s*البنك\s*المركزي|central\s*bank|cbos/.test(s)) {
+    return 'current_asset_cb';
+  }
+  // 2. Equity lines BEFORE generic cash/reserve matches
+  if (/رأس\s*المال|راس\s*المال|رأس\s*مال|رأس\s*المال\s*المدفوع|paid.?up|share\s*capital|capital/.test(s)) {
+    return 'capital';
+  }
+  if (/احتياط|فائض\s*إعادة\s*تقييم|legal\s*reserve|general\s*reserve|\breserve/.test(s)) {
+    return 'reserves';
+  }
+  if (/أرباح\s*مرحل|ارباح\s*مرحل|أرباح\s*مبقا|ارباح\s*مبقا|مدور|خسائر\s*متراكم|خسائر\s*مرحل|retained|accumulated\s*(profit|loss)/.test(s)) {
+    return 'retained_earnings';
+  }
+  if (/ربح\s*الفترة|خسارة\s*الفترة|أرباح\s*الفترة|ارباح\s*الفترة|ربح\s*العام|صافي\s*ربح|صافي\s*الربح|فائض\s*الفترة|عجز\s*الفترة|period\s*profit|net\s*income|current\s*year/.test(s)) {
+    return 'period_profit';
+  }
+  // 3. Assets
+  if (/نقد|خزين|صندوق|بنوك|حسابات\s*لدى\s*البنوك|cash|bank/.test(s) && sectionHint !== 'liability') {
+    return 'current_asset_cash';
+  }
+  if (/مدين|ذمم\s*مدين|مستحق\s*لنا|مصاريف\s*مقدم|مدفوع.*مقدم|إيرادات\s*مستحق|مخزون|بضاع|receivab|inventory|prepaid/.test(s)) {
+    return 'current_asset_receivables';
+  }
+  if (/استثمار|محفظة|تمويل\s*أصغر|مرابح|مشارك|مضارب|سلم|سلف|صكوك|أوراق\s*مالية|invest|portfolio|loan|financing/.test(s) && sectionHint !== 'liability') {
+    return 'investment_asset';
+  }
+  if (/أصل\s*ثابت|أصول\s*ثابت|اصول\s*ثابت|عقار|أراضي|اراضي|مباني|مبانى|سيار|مركب|وسائل\s*نقل|آلات|الات|أجهز|اجهز|أثاث|اثاث|حاسوب|معدات|برمجيات|غير\s*ملموس|fixed\s*asset|property|equipment|vehicle|building|land/.test(s)) {
+    return 'fixed_asset_gross';
+  }
+  if (/أصول\s*أخرى|اصول\s*اخرى|موجودات\s*أخرى|تحت\s*التنفيذ|تأسيس|أصول\s*ضريبية|other\s*asset|work\s*in\s*progress/.test(s)) {
+    return 'other_asset';
+  }
+  // 4. Liabilities
+  if (/مخصص|تحوط|خسائر\s*ائتمان|مكافأة\s*نهاية|provision|impairment/.test(s)) {
+    return 'provisions_liability';
+  }
+  if (/طويل.*الأجل|طويل.*الاجل|قروض\s*طويل|تمويل\s*طويل|غير\s*متداول|long.?term|non.?current\s*liabilit/.test(s)) {
+    return 'long_term_liability';
+  }
+  if (/دائن|ذمم\s*دائن|مورد|التزام.*قصير|قصيرة\s*الأجل|ودائع|حسابات\s*جارية|مستحقات|أمانات|ضريب.*مستحق|زكاة.*مستحق|payable|deposit|current\s*liabilit|accrued/.test(s)) {
+    return 'current_liability';
+  }
+  if (/خصوم\s*أخرى|التزامات\s*أخرى|مطلوبات\s*أخرى|other\s*liabilit/.test(s)) {
+    return 'other_liability';
+  }
+
+  // 5. Fallback using the enclosing section heading
+  if (sectionHint === 'asset') return 'other_asset';
+  if (sectionHint === 'equity') return 'reserves';
   return 'other_liability';
 }
 
@@ -209,10 +287,7 @@ export async function ingestIncomeStatementFile(file: File): Promise<{
   for (const sh of sheets) {
     rawRowCount += sh.rows.length;
     const hLower = sh.headers.map((h) => h.toLowerCase());
-    const labelCol = Math.max(
-      0,
-      hLower.findIndex((h) => /بند|بيان|اسم|وصف|حساب|item|account|description/.test(h))
-    );
+    const labelCol = findLabelCol(sh.headers);
     const currCol = hLower.findIndex(
       (h, idx) => idx !== labelCol && /حالي|مبلغ|قيمة|فعل|current|amount|2026|2027|total/.test(h)
     );
@@ -281,30 +356,102 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
   for (const sh of sheets) {
     rawRowCount += sh.rows.length;
     const hLower = sh.headers.map((h) => h.toLowerCase());
-    const labelCol = Math.max(
-      0,
-      hLower.findIndex((h) => /بند|بيان|اسم|وصف|حساب|item|account|description/.test(h))
-    );
+    const labelCol = findLabelCol(sh.headers);
     const amtCol = hLower.findIndex(
-      (h, idx) => idx !== labelCol && /مبلغ|رصيد|قيمة|amount|balance|total/.test(h)
+      (h, idx) =>
+        idx !== labelCol &&
+        /مبلغ|رصيد|قيمة|amount|balance|2026|2027|حالي|current|total|صافي/.test(h)
     );
-    const effAmtCol = amtCol >= 0 ? amtCol : labelCol + 1 < sh.headers.length ? labelCol + 1 : 1;
+    const debitCol = hLower.findIndex((h, idx) => idx !== labelCol && /مدين|debit/.test(h));
+    const creditCol = hLower.findIndex((h, idx) => idx !== labelCol && /دائن|credit/.test(h));
+    const useDebitCredit = amtCol < 0 && debitCol >= 0 && creditCol >= 0;
+
+    let effAmtCol = amtCol;
+    if (effAmtCol < 0 && !useDebitCredit) {
+      // Pick first column after labelCol that actually contains numeric data
+      const detectedNumCol = sh.headers.findIndex((_, idx) => {
+        if (idx === labelCol) return false;
+        let numHits = 0;
+        for (const r of sh.rows.slice(0, 15)) {
+          const val = String(r[idx] ?? '').trim();
+          if (val !== '' && /[0-9٠-٩]/.test(val)) numHits++;
+        }
+        return numHits >= 1;
+      });
+      effAmtCol = detectedNumCol >= 0 ? detectedNumCol : labelCol + 1 < sh.headers.length ? labelCol + 1 : 1;
+    }
+
+    let sectionHint: BalanceSectionHint = detectBalanceSection(sh.sheetName);
 
     sh.rows.forEach((row, rIdx) => {
       const label = String(row[labelCol] ?? '').trim();
       if (!label) return;
-      if (/^(إجمالي|اجمالي|مجموع|total)/i.test(label)) return;
 
-      const parsed = cleanNumericCell(row[effAmtCol]);
-      if (parsed.wasBlank) zeroedBlankNumerics++;
-      if (parsed.wasCleaned) cleanedNumericCells++;
+      // Update section hint when encountering a heading row
+      const nextSection = detectBalanceSection(label);
+      const rawAmtStr = useDebitCredit
+        ? `${String(row[debitCol] ?? '').trim()}${String(row[creditCol] ?? '').trim()}`
+        : String(row[effAmtCol] ?? '').trim();
+
+      if (nextSection && rawAmtStr === '') {
+        sectionHint = nextSection;
+        return;
+      }
+
+      // Skip pre-calculated subtotal / grand total / header-only rows to avoid double counting
+      if (
+        /^(إجمالي|اجمالي|مجموع|جملة|المجموع|صافي الأصول|صافي الأصول الثابتة|total|subtotal|grand total|net fixed assets)/i.test(
+          label
+        )
+      ) {
+        return;
+      }
+      if (
+        rawAmtStr === '' &&
+        /^(أولاً|ثانياً|ثالثاً|رابعاً|الأصول|الاصول|الخصوم|الالتزامات|حقوق الملكية|assets|liabilities|equity)/i.test(
+          label
+        )
+      ) {
+        if (nextSection) sectionHint = nextSection;
+        return;
+      }
+
+      const category = classifyBalanceCategory(label, sectionHint);
+
+      let amount = 0;
+      let originalDisplay: string | undefined;
+
+      if (useDebitCredit) {
+        const dParsed = cleanNumericCell(row[debitCol]);
+        const cParsed = cleanNumericCell(row[creditCol]);
+        if (dParsed.wasBlank && cParsed.wasBlank) zeroedBlankNumerics++;
+        if (dParsed.wasCleaned || cParsed.wasCleaned) cleanedNumericCells++;
+        const isCreditNormal =
+          category === 'accumulated_depreciation' ||
+          category === 'current_liability' ||
+          category === 'provisions_liability' ||
+          category === 'long_term_liability' ||
+          category === 'other_liability' ||
+          category === 'capital' ||
+          category === 'reserves' ||
+          category === 'retained_earnings' ||
+          category === 'period_profit';
+        amount = isCreditNormal ? cParsed.num - dParsed.num : dParsed.num - cParsed.num;
+        originalDisplay = `${dParsed.originalDisplay || dParsed.num} / ${cParsed.originalDisplay || cParsed.num}`;
+      } else {
+        const parsed = cleanNumericCell(row[effAmtCol]);
+        if (parsed.wasBlank) zeroedBlankNumerics++;
+        if (parsed.wasCleaned) cleanedNumericCells++;
+        amount = category === 'accumulated_depreciation' ? Math.abs(parsed.num) : parsed.num;
+        originalDisplay = parsed.originalDisplay;
+      }
 
       lines.push({
         id: `bs-up-${sh.sheetName}-${rIdx}`,
         label,
-        category: classifyBalanceCategory(label),
-        amount: parsed.num,
-        originalDisplay: parsed.originalDisplay,
+        category,
+        amount: Math.round(amount * 100) / 100,
+        originalDisplay,
       });
     });
   }
@@ -404,6 +551,325 @@ export async function ingestPayrollFile(file: File): Promise<{
     stats: {
       fileName: file.name,
       sheetCount: sheets.length,
+      rawRowCount,
+      ignoredBlankRows,
+      ignoredDuplicateHeaders,
+      zeroedBlankNumerics,
+      cleanedNumericCells,
+    },
+  };
+}
+
+// =====================================================================
+// Pipeline 5: Upload ANY Budget / Financial Workbook -> Full Analytical Report for Every Table
+// =====================================================================
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const fmtNum = (n: number) =>
+  n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+async function readWorkbookTableBlocks(file: File): Promise<{
+  blocks: RawSheetPreview[];
+  ignoredBlankRows: number;
+  ignoredDuplicateHeaders: number;
+}> {
+  const lower = file.name.toLowerCase();
+  const blocks: RawSheetPreview[] = [];
+  let ignoredBlankRows = 0;
+  let ignoredDuplicateHeaders = 0;
+
+  const finalizeBlock = (title: string, rawLines: (string | number)[][]) => {
+    if (rawLines.length < 2) return;
+    const maxCols = rawLines.reduce((m, r) => Math.max(m, r.length), 1);
+    let headerIdx = rawLines.findIndex((r) => r.filter((c) => String(c).trim() !== '').length >= 2);
+    if (headerIdx < 0) headerIdx = 0;
+
+    // Optional single-cell title right above header
+    let blockTitle = title;
+    if (headerIdx > 0) {
+      const titleCells = rawLines[headerIdx - 1].map((c) => String(c).trim()).filter(Boolean);
+      if (titleCells.length === 1 && titleCells[0].length <= 80) {
+        blockTitle = `${title} — ${titleCells[0]}`;
+      }
+    }
+
+    const headers = rawLines[headerIdx].map((h, i) =>
+      String(h ?? '').trim() !== '' ? String(h).trim() : `عمود ${i + 1}`
+    );
+    while (headers.length < maxCols) headers.push(`عمود ${headers.length + 1}`);
+    const headerSig = headers.map((h) => h.trim()).join('|');
+
+    const bodyRows: (string | number)[][] = [];
+    for (let r = headerIdx + 1; r < rawLines.length; r++) {
+      const padded = [...rawLines[r]];
+      while (padded.length < maxCols) padded.push('');
+      const sig = padded.map((c) => String(c).trim()).join('|');
+      if (sig === headerSig) {
+        ignoredDuplicateHeaders++;
+        continue;
+      }
+      bodyRows.push(padded.slice(0, maxCols));
+    }
+    if (bodyRows.length === 0) return;
+
+    blocks.push({
+      sheetName: blockTitle,
+      headers,
+      rows: bodyRows,
+    });
+  };
+
+  if (lower.endsWith('.csv')) {
+    const text = (await file.text()).replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/);
+    let current: (string | number)[][] = [];
+    let part = 1;
+    for (const line of lines) {
+      const cols = line.trim() ? splitCsvLine(line) : [];
+      if (cols.length === 0 || cols.every((c) => !c)) {
+        ignoredBlankRows++;
+        if (current.length >= 2) {
+          finalizeBlock(part === 1 ? 'الجدول الرئيسي' : `جدول ${part}`, current);
+          part++;
+        }
+        current = [];
+        continue;
+      }
+      current.push(cols);
+    }
+    if (current.length >= 2) {
+      finalizeBlock(part === 1 ? 'الجدول الرئيسي' : `جدول ${part}`, current);
+    }
+    return { blocks, ignoredBlankRows, ignoredDuplicateHeaders };
+  }
+
+  if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
+    throw new Error(
+      'تنسيق Excel القديم (.xls) غير مدعوم مباشرة في المتصفح. يرجى فتح الملف في Excel وحفظه بصيغة .xlsx أو .csv ثم إعادة رفعه.'
+    );
+  }
+
+  const buf = await file.arrayBuffer();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+
+  for (const ws of wb.worksheets) {
+    if (ws.rowCount === 0) continue;
+    const sheetTitle = ws.name || 'ورقة عمل';
+    const subBlocks: (string | number)[][][] = [];
+    let current: (string | number)[][] = [];
+    let blankStreak = 0;
+
+    for (let r = 1; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const colCount = Math.max(ws.columnCount, row.cellCount, 1);
+      const vals: (string | number)[] = [];
+      let hasData = false;
+      for (let c = 1; c <= colCount; c++) {
+        const v = cellToPrimitive(row.getCell(c).value);
+        if (v !== '') hasData = true;
+        vals.push(v);
+      }
+      if (!hasData) {
+        ignoredBlankRows++;
+        blankStreak++;
+        // Treat >=2 consecutive empty rows as a separate table boundary inside the sheet
+        if (blankStreak >= 2 && current.length >= 2) {
+          subBlocks.push(current);
+          current = [];
+        }
+        continue;
+      }
+      blankStreak = 0;
+      current.push(vals);
+    }
+    if (current.length >= 2) subBlocks.push(current);
+
+    if (subBlocks.length === 1) {
+      finalizeBlock(sheetTitle, subBlocks[0]);
+    } else {
+      subBlocks.forEach((blk, idx) => finalizeBlock(`${sheetTitle} (جدول ${idx + 1})`, blk));
+    }
+  }
+
+  return { blocks, ignoredBlankRows, ignoredDuplicateHeaders };
+}
+
+export async function ingestBudgetAndAnalyzeFile(file: File): Promise<{
+  reports: AnalyticalTableReport[];
+  rawSheets: RawSheetPreview[];
+  stats: IngestionStats;
+}> {
+  const { blocks, ignoredBlankRows, ignoredDuplicateHeaders } = await readWorkbookTableBlocks(file);
+  if (blocks.length === 0) {
+    throw new Error('الملف المرفوع فارغ أو لا يحتوي على جداول قابلة للتحليل.');
+  }
+
+  let zeroedBlankNumerics = 0;
+  let cleanedNumericCells = 0;
+  let rawRowCount = 0;
+
+  const reports: AnalyticalTableReport[] = blocks.map((blk, blkIdx) => {
+    rawRowCount += blk.rows.length;
+    const labelCol = findLabelCol(blk.headers);
+
+    // Exclude pre-calculated grand total rows from statistical aggregation while keeping them in tableData
+    const dataRows = blk.rows.filter((r) => {
+      const lbl = String(r[labelCol] ?? '').trim();
+      return !/^(إجمالي|اجمالي|مجموع|المجموع|جملة|total|grand total)/i.test(lbl);
+    });
+    const effectiveRows = dataRows.length > 0 ? dataRows : blk.rows;
+
+    // Detect numeric columns
+    const numericCols: { idx: number; header: string; values: number[]; blanks: number; negatives: number }[] = [];
+    blk.headers.forEach((h, colIdx) => {
+      if (colIdx === labelCol) return;
+      const values: number[] = [];
+      let nonEmpty = 0;
+      let numericLike = 0;
+      let blanks = 0;
+      let negatives = 0;
+
+      for (const row of effectiveRows) {
+        const raw = row[colIdx];
+        const parsed = cleanNumericCell(raw);
+        if (parsed.wasCleaned) cleanedNumericCells++;
+        if (parsed.wasBlank) {
+          blanks++;
+          zeroedBlankNumerics++;
+          values.push(0);
+          continue;
+        }
+        nonEmpty++;
+        const rawStr = String(raw ?? '').trim();
+        if (/^[\s()\-+0-9٠-٩.,%ج.سSDGUSD]+$/i.test(rawStr) || typeof raw === 'number') {
+          numericLike++;
+        }
+        if (parsed.num < 0) negatives++;
+        values.push(parsed.num);
+      }
+
+      if (nonEmpty > 0 && numericLike / nonEmpty >= 0.6) {
+        numericCols.push({ idx: colIdx, header: h, values, blanks, negatives });
+      }
+    });
+
+    // Check duplicate labels
+    const seenLabels = new Map<string, number>();
+    let duplicateCount = 0;
+    for (const row of effectiveRows) {
+      const lbl = String(row[labelCol] ?? '').trim();
+      if (!lbl) continue;
+      const count = (seenLabels.get(lbl) ?? 0) + 1;
+      seenLabels.set(lbl, count);
+      if (count === 2) duplicateCount++;
+    }
+
+    const primary = numericCols[numericCols.length - 1] ?? numericCols[0];
+    const secondary = numericCols.length >= 2 ? numericCols[numericCols.length - 2] : undefined;
+
+    const kpis: { label: string; value: string }[] = [
+      { label: 'عدد الصفوف المحللة', value: `${effectiveRows.length}` },
+      { label: 'عدد الأعمدة الرقمية', value: `${numericCols.length}` },
+    ];
+
+    const topDrivers: string[] = [];
+    const auditNotes: string[] = [];
+    let narrative = `يتضمن جدول «${blk.sheetName}» عدد ${effectiveRows.length} سجل و${blk.headers.length} أعمدة (${numericCols.length} منها أعمدة رقمية تحليلية).`;
+
+    if (primary) {
+      const sum = round2(primary.values.reduce((a, b) => a + b, 0));
+      const avg = primary.values.length > 0 ? round2(sum / primary.values.length) : 0;
+      const maxVal = Math.max(...primary.values);
+      const minVal = Math.min(...primary.values);
+
+      kpis.push({ label: `إجمالي (${primary.header})`, value: fmtNum(sum) });
+      kpis.push({ label: `متوسط (${primary.header})`, value: fmtNum(avg) });
+
+      narrative += ` يبلغ إجمالي عمود «${primary.header}» نحو ${fmtNum(sum)} بمتوسط ${fmtNum(avg)} لكل بند، وتتراوح القيم بين حد أدنى ${fmtNum(minVal)} وحد أعلى ${fmtNum(maxVal)}.`;
+
+      if (secondary) {
+        const secSum = round2(secondary.values.reduce((a, b) => a + b, 0));
+        const diff = round2(sum - secSum);
+        const pct = secSum !== 0 ? round2((diff / Math.abs(secSum)) * 100) : null;
+        narrative += ` وبالمقارنة مع عمود «${secondary.header}» (${fmtNum(secSum)})، يُسجَّل تغير قدره ${fmtNum(diff)}${
+          pct !== null ? ` (${pct > 0 ? '+' : ''}${pct}%)` : ''
+        }.`;
+      }
+
+      // Top 5 drivers
+      const ranked = effectiveRows
+        .map((r, i) => ({
+          label: String(r[labelCol] ?? `صف ${i + 1}`).trim() || `صف ${i + 1}`,
+          value: primary.values[i] ?? 0,
+        }))
+        .filter((x) => x.value !== 0)
+        .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
+      const absTotal = ranked.reduce((a, b) => a + Math.abs(b.value), 0);
+      ranked.slice(0, 5).forEach((item) => {
+        const share = absTotal > 0 ? round2((Math.abs(item.value) / absTotal) * 100) : 0;
+        topDrivers.push(`${item.label}: ${fmtNum(item.value)} (${share}% من الوزن النسبي)`);
+      });
+
+      if (ranked.length > 0 && absTotal > 0) {
+        const topShare = round2((Math.abs(ranked[0].value) / absTotal) * 100);
+        if (topShare >= 40) {
+          auditNotes.push(
+            `تركّز مرتفع: يستحوذ البند «${ranked[0].label}» وحده على ${topShare}% من إجمالي «${primary.header}»، يُنصح بمراجعة توزيع المخاطر والتحقق من مستنداته.`
+          );
+        }
+      }
+
+      const totalNegatives = numericCols.reduce((a, c) => a + c.negatives, 0);
+      const totalBlanks = numericCols.reduce((a, c) => a + c.blanks, 0);
+      if (totalNegatives > 0) {
+        auditNotes.push(
+          `رُصدت ${totalNegatives} قيمة سالبة في الأعمدة الرقمية؛ تأكد من كونها عجزاً/خسارة أو استبعاداً محاسبياً مقصوداً.`
+        );
+      }
+      if (totalBlanks > 0) {
+        auditNotes.push(
+          `تم تصفير ${totalBlanks} خلية رقمية فارغة أثناء المعالجة لضمان دقة الجمع والمعادلات.`
+        );
+      }
+    } else {
+      kpis.push({ label: 'إجمالي الأعمدة', value: `${blk.headers.length}` });
+      kpis.push({ label: 'نوع الجدول', value: 'وصفي / نصي' });
+      narrative += ' يحتوي الجدول على بيانات وصفية أو تصنيفية بدون أعمدة رقمية رئيسية للجمع.';
+    }
+
+    if (duplicateCount > 0) {
+      auditNotes.push(`تم رصد ${duplicateCount} تسمية مكررة في عمود البيان؛ يُوصى بالتحقق لمنع الازدواجية.`);
+    }
+    if (auditNotes.length === 0) {
+      auditNotes.push('البيانات متسقة ولا توجد خلايا شاذة أو قيم سالبة غير مفسرة أو تكرار في البنود.');
+    }
+    auditNotes.push(
+      `تم تجهيز هذا التقرير وجدوله للتصدير الفوري إلى ملف Excel مستقل بالمعادلات أو للطباعة بصيغة PDF.`
+    );
+
+    return {
+      id: `up-rep-${Date.now()}-${blkIdx}`,
+      tableTitle: blk.sheetName,
+      scope: 'uploaded_table',
+      sourceFileName: file.name,
+      kpis,
+      narrative,
+      topDrivers,
+      auditNotesAndRecommendations: auditNotes,
+      tableData: {
+        headers: blk.headers,
+        rows: blk.rows,
+      },
+    };
+  });
+
+  return {
+    reports,
+    rawSheets: blocks,
+    stats: {
+      fileName: file.name,
+      sheetCount: blocks.length,
       rawRowCount,
       ignoredBlankRows,
       ignoredDuplicateHeaders,

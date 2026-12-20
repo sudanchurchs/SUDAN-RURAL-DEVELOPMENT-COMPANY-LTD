@@ -118,9 +118,14 @@ export function Pipeline3View({
             type="number"
             dir="ltr"
             value={openingAccumDepr ?? ''}
-            onChange={(e) =>
-              onOpeningAccumDeprChange(e.target.value === '' ? null : Number(e.target.value))
-            }
+            onChange={(e) => {
+              if (e.target.value === '') {
+                onOpeningAccumDeprChange(null);
+                return;
+              }
+              const parsed = Number(e.target.value);
+              onOpeningAccumDeprChange(Number.isFinite(parsed) ? parsed : null);
+            }}
             placeholder="مثال: 18350000"
             className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C89B3C]"
           />

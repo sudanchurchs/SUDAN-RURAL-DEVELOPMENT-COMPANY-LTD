@@ -458,36 +458,39 @@ export function computePipeline4(
     );
 
     // Anomaly detections
-    const normName = emp.name.trim().replace(/\s+/g, ' ');
-    if (seenNames.has(normName)) {
+    const safeName = String(emp.name ?? '');
+    const safeBranch = String(emp.branch ?? 'غير محدد');
+    const safeGrade = String(emp.grade ?? '');
+    const normName = safeName.trim().replace(/\s+/g, ' ');
+    if (normName && seenNames.has(normName)) {
       auditIssues.push({
         id: `dup-${emp.id}`,
         severity: 'warning',
-        branch: emp.branch,
-        employeeName: emp.name,
+        branch: safeBranch,
+        employeeName: safeName,
         issue: `اسم الموظف مكرر (مسجل أيضاً في فرع: ${seenNames.get(normName)}).`,
         suggestion: 'تحقق من عدم تكرار صرف المرتب لنفس الموظف.',
       });
     } else if (normName) {
-      seenNames.set(normName, emp.branch);
+      seenNames.set(normName, safeBranch);
     }
 
-    if (emp.basic <= 0) {
+    if ((emp.basic || 0) <= 0) {
       auditIssues.push({
         id: `zero-basic-${emp.id}`,
         severity: 'error',
-        branch: emp.branch,
-        employeeName: emp.name,
+        branch: safeBranch,
+        employeeName: safeName,
         issue: `المرتب الأساسي يساوي صفراً أو سالباً (${emp.basic}).`,
         suggestion: 'أدخل قيمة المرتب الأساسي الصحيحة قبل الاعتماد.',
       });
     }
-    if (!emp.grade.trim()) {
+    if (!safeGrade.trim()) {
       auditIssues.push({
         id: `miss-grade-${emp.id}`,
         severity: 'warning',
-        branch: emp.branch,
-        employeeName: emp.name,
+        branch: safeBranch,
+        employeeName: safeName,
         issue: 'الدرجة الوظيفية مفقودة.',
         suggestion: 'حدد الدرجة الوظيفية لضمان صحة هيكل الأجور.',
       });
@@ -597,8 +600,8 @@ export function computePipeline4(
       const branchMatch =
         !col.branchFilter ||
         col.branchFilter === 'all' ||
-        emp.branch.includes(col.branchFilter) ||
-        col.branchFilter.includes(emp.branch);
+        safeBranch.includes(col.branchFilter) ||
+        col.branchFilter.includes(safeBranch);
       if (!branchMatch) {
         customValues[col.id] = 0;
         continue;

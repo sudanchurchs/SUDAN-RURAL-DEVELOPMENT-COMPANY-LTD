@@ -45,6 +45,7 @@ import {
 } from './utils/financialEngine';
 import {
   ingestBalanceSheetFile,
+  ingestBudgetAndAnalyzeFile,
   ingestIncomeStatementFile,
   ingestPayrollFile,
 } from './utils/ingestionEngine';
@@ -80,7 +81,18 @@ const STORE = {
 function readStore<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback)) {
+      return Array.isArray(parsed) ? (parsed as T) : fallback;
+    }
+    if (typeof fallback === 'object') {
+      return typeof parsed === 'object' && !Array.isArray(parsed)
+        ? ({ ...fallback, ...(parsed as Record<string, unknown>) } as T)
+        : fallback;
+    }
+    return typeof parsed === typeof fallback ? (parsed as T) : fallback;
   } catch {
     return fallback;
   }
@@ -139,6 +151,8 @@ export default function App() {
   const [p1Raw, setP1Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
   const [p2Raw, setP2Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
   const [p4Raw, setP4Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
+  const [p5Stats, setP5Stats] = useState<IngestionStats | undefined>(undefined);
+  const [uploadedReports, setUploadedReports] = useState<AnalyticalTableReport[]>([]);
   const [customReports, setCustomReports] = useState<AnalyticalTableReport[]>([]);
 
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -233,6 +247,17 @@ export default function App() {
     }
   };
 
+  const handleUploadP5 = async (file: File) => {
+    try {
+      const res = await ingestBudgetAndAnalyzeFile(file);
+      setUploadedReports(res.reports);
+      setP5Stats(res.stats);
+      notify(`تم تحليل «${file.name}» وتوليد ${res.reports.length} تقريراً تحليلياً منفصلاً جاهزاً للتصدير Excel أو PDF.`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'تعذر قراءة وتحليل الملف المرفوع.', true);
+    }
+  };
+
   const handleRestoreSample = () => {
     setIncomeLines(SAMPLE_INCOME_LINES);
     setBalanceLines(SAMPLE_BALANCE_LINES);
@@ -243,6 +268,8 @@ export default function App() {
     setP1Raw(null);
     setP2Raw(null);
     setP4Raw(null);
+    setP5Stats(undefined);
+    setUploadedReports([]);
     setCustomReports([]);
     notify('تمت استعادة البيانات التجريبية المطابقة لهيكل شركة التنمية الريفية السودانية.');
   };
@@ -295,23 +322,95 @@ export default function App() {
     notify('تمت مزامنة بند المرتبات في قائمة الدخل مع جملة المرتب الشهري في المسار (4).');
   };
 
-  // Google Sheets / Apps Script proxy calls
+  // Google Sheets / Apps Script proxy calls (with direct HTTPS fallback for static hosting such as GitHub Pages)
   const callGasProxy = async (
     webAppUrl: string,
     method: 'GET' | 'POST',
     action: string,
     payload?: Record<string, unknown>
   ) => {
-    const res = await fetch('/api/gas-proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ webAppUrl, method, action, payload }),
-    });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.error || 'تعذر الاتصال بـ Google Sheet.');
+    const allowedGet = new Set(['ping', 'list']);
+    const allowedPost = new Set(['ping', 'saveDocument']);
+    if ((method === 'GET' && !allowedGet.has(action)) || (method === 'POST' && !allowedPost.has(action))) {
+      throw new Error('الإجراء المطلوب غير مدعوم.');
     }
-    return data;
+
+    let safeUrl: URL;
+    try {
+      safeUrl = new URL(webAppUrl.trim());
+    } catch {
+      throw new Error('رابط Google Apps Script غير صالح.');
+    }
+    if (
+      safeUrl.protocol !== 'https:' ||
+      safeUrl.username ||
+      safeUrl.password ||
+      safeUrl.port ||
+      safeUrl.hostname.toLowerCase() !== 'script.google.com'
+    ) {
+      throw new Error('يجب أن يبدأ الرابط بـ https://script.google.com/ فقط.');
+    }
+
+    let shouldUseDirect = false;
+    try {
+      const res = await fetch('/api/gas-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webAppUrl: safeUrl.toString(), method, action, payload }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+        shouldUseDirect = true;
+      } else {
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.error || 'تعذر الاتصال بـ Google Sheet.');
+        }
+        return data;
+      }
+    } catch (err: unknown) {
+      if (err instanceof TypeError) {
+        shouldUseDirect = true;
+      } else {
+        throw err;
+      }
+    }
+
+    if (!shouldUseDirect) {
+      throw new Error('تعذر الاتصال بـ Google Sheet.');
+    }
+
+    // Direct request works from static hosts (e.g., GitHub Pages) when Apps Script is deployed as "Anyone"
+    let directRes: Response;
+    if (method === 'GET') {
+      safeUrl.searchParams.set('action', action);
+      directRes = await fetch(safeUrl.toString(), { method: 'GET', redirect: 'follow' });
+    } else {
+      const postBody =
+        payload && typeof payload === 'object' ? { ...payload, action } : { action };
+      directRes = await fetch(safeUrl.toString(), {
+        method: 'POST',
+        // text/plain avoids CORS preflight on Google Apps Script Web Apps
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(postBody),
+        redirect: 'follow',
+      });
+    }
+
+    const rawText = await directRes.text();
+    if (!directRes.ok) {
+      throw new Error(`تعذر الاتصال بـ Google Apps Script (رمز الاستجابة ${directRes.status}).`);
+    }
+    let directData: Record<string, unknown>;
+    try {
+      directData = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      throw new Error('الاستجابة ليست بصيغة JSON. تأكد من نشر السكريبت بصلاحية Who has access: Anyone.');
+    }
+    if (directData.ok === false) {
+      throw new Error(typeof directData.error === 'string' ? directData.error : 'تعذر الاتصال بـ Google Sheet.');
+    }
+    return directData;
   };
 
   const handleTestGas = async (url: string) => {
@@ -439,6 +538,12 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: promptText, context }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+        throw new Error(
+          'المساعد الذكي يحتاج إلى خادم خلفي (Node.js) ومفتاح GEMINI_API_KEY، لذلك لا يعمل على الاستضافة الثابتة في GitHub Pages. جميع المسارات المالية الخمسة، رفع الملفات، تصدير Excel، الطباعة PDF، وربط Google Sheet تعمل بالكامل في المتصفح.'
+        );
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر تنفيذ الأمر.');
 
@@ -829,6 +934,7 @@ export default function App() {
             <Pipeline2View
               p2={p2}
               periodLabel={periodLabel}
+              onPeriodChange={setPeriodLabel}
               onUpdateLine={(id, patch) =>
                 setBalanceLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
               }
@@ -892,10 +998,18 @@ export default function App() {
               budgetSettings={budgetSettings}
               payrollSettings={payrollSettings}
               customReports={customReports}
+              uploadedReports={uploadedReports}
+              uploadedStats={p5Stats}
               yearLabel={targetYear}
               onUpdateBudgetSettings={(patch) =>
                 setBudgetSettings((prev) => ({ ...prev, ...patch }))
               }
+              onUploadFile={handleUploadP5}
+              onClearUploadedReports={() => {
+                setUploadedReports([]);
+                setP5Stats(undefined);
+                notify('تمت إزالة تقارير الملف المرفوع.');
+              }}
               onNotify={notify}
             />
           )}
