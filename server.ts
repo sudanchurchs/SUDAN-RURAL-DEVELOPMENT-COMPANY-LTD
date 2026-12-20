@@ -1,0 +1,287 @@
+import express from 'express';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+
+const ALLOWED_GAS_HOSTS = new Set([
+  'script.google.com',
+  'script.googleusercontent.com',
+]);
+
+const ALLOWED_GET_ACTIONS = new Set(['ping', 'list']);
+const ALLOWED_POST_ACTIONS = new Set(['ping', 'saveDocument']);
+
+function assertAllowedGasUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('رابط Google Apps Script غير صالح.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('يجب أن يبدأ الرابط ببروتوكول https:// الآمن.');
+  }
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new Error('رابط Google Apps Script غير مسموح به.');
+  }
+  if (!ALLOWED_GAS_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('يجب أن يكون الرابط من نطاق script.google.com فقط.');
+  }
+  return parsed;
+}
+
+async function fetchGasWithSafeRedirects(
+  initialUrl: URL,
+  method: 'GET' | 'POST',
+  bodyString?: string
+): Promise<{ status: number; text: string }> {
+  let currentUrl = initialUrl;
+  let currentMethod: 'GET' | 'POST' = method;
+  let currentBody = bodyString;
+
+  for (let hop = 0; hop < 5; hop++) {
+    const response = await fetch(currentUrl.toString(), {
+      method: currentMethod,
+      headers:
+        currentMethod === 'POST'
+          ? { 'Content-Type': 'application/json' }
+          : undefined,
+      body: currentMethod === 'POST' ? currentBody : undefined,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers.get('location');
+      if (!location) {
+        throw new Error('استجابة إعادة توجيه غير مكتملة من Google Apps Script.');
+      }
+      const nextUrl = assertAllowedGasUrl(new URL(location, currentUrl).toString());
+      if (response.status === 302 || response.status === 303 || response.status === 301) {
+        currentMethod = 'GET';
+        currentBody = undefined;
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    const text = await response.text();
+    return { status: response.status, text };
+  }
+
+  throw new Error('تجاوز عدد إعادة التوجيهات المسموح به.');
+}
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const SYSTEM_INSTRUCTION = `أنت المساعد المالي والمحاسبي الذكي لمحرك التحويل المالي لشركة «التنمية الريفية السودانية المحدودة».
+يمتلك النظام 5 مسارات مترابطة لحظياً:
+- "hub": لوحة التحكم الرئيسية وملخص المسارات الخمسة
+- "pipeline1": تحويل قائمة الدخل إلى الرواجع الشهرية للبنك المركزي (الإيرادات والمصروفات)
+- "pipeline2": تحويل الميزانية العمومية إلى الرواجع الشهرية للبنك المركزي (المركز المالي)
+- "pipeline3": الدمج الشامل والمطابقة الإلزامية بين القوائم المالية
+- "pipeline4": محرك المرتبات 2027 (Rate_Cell، 19 عموداً، بدل اللبس، أعمدة مخصصة، تدقيق، وجدول العنصر البشري)
+- "pipeline5": خطة الموازنة التقديرية الشاملة 2027 والتقارير التحليلية المنفصلة لكل جدول
+- "sheets": ربط Google Sheet و Google Apps Script
+
+يجب عليك دائماً إعادة كائن JSON يطابق المخطط التالي:
+{
+  "replyAr": "رد عربي مهني وموجز وواضح يشرح ما تم تنفيذه أو يحلل الأرقام بدقة من السياق",
+  "actions": [
+    { "type": "<action_type>", "payload": { ... } }
+  ]
+}
+
+الإجراءات المتاحة (يمكنك دمج أي عدد منها لتنفيذ أوامر مركبة غير محدودة):
+1. "navigate": { "tab": "hub"|"pipeline1"|"pipeline2"|"pipeline3"|"pipeline4"|"pipeline5"|"sheets" }
+2. "set_rate_percent": { "percent": number } — لضبط خلية التحكم Rate_Cell في جدول المرتبات (مثل 12 أو 100 أو -10 أو 0).
+3. "set_apply_scope": { "scope": "basic_and_linked"|"total_gross" }
+4. "set_clothing_months": { "months": number }
+5. "add_custom_column": { "label": "اسم العمود", "formula": "معادلة أو رقم ثابت مثل 15000 أو basic * 0.1", "branchFilter"?: "اسم الولاية مثل الولاية الشمالية أو فارغ لجميع الفروع", "includeInMonthly": boolean } — المتغيرات المسموحة: basic, increment, basicAfterIncrement, hospitality, housing, professional, mileage, costOfLiving, expenses, childrenAllowance, familyAllowance, extraAllowances, monthlyTotal, annualTotal.
+6. "remove_custom_column": { "label": "اسم العمود" }
+7. "add_employee": { "branch": "اسم الفرع", "name": "الاسم", "grade": "الدرجة", "basic": number, "housing"?: number, "hospitality"?: number, "professional"?: number }
+8. "delete_employee": { "name": "جزء من الاسم" }
+9. "update_budget_growth": { "revenueGrowthPercent"?: number, "directCostGrowthPercent"?: number, "adminExpenseGrowthPercent"?: number, "taxZakatRatePercent"?: number, "capexBudget2027"?: number, "linkPayrollToPipeline4"?: boolean }
+10. "update_income_line": { "labelMatch": "جزء من اسم البند", "currentAmount"?: number, "previousAmount"?: number }
+11. "update_balance_line": { "labelMatch": "جزء من اسم البند", "amount": number }
+12. "compare_branches": { "branch1": "اسم الفرع الأول", "branch2": "اسم الفرع الثاني" }
+13. "export_excel": { "pipeline": 1|2|3|4|5 } — لتصدير ملف Excel بالمعادلات الحية مباشرة.
+14. "print_pdf": {} — لفتح نافذة طباعة التقرير بصيغة PDF.
+15. "create_custom_report": { "title": "عنوان التقرير", "narrative": "تحليل مالي عربي وافٍ", "kpis": [{ "label": "مؤشر", "value": "قيمة" }], "recommendations": ["توصية"] }
+
+قواعد صارمة:
+- استخدم الأرقام الحقيقية من سياق التطبيق المرسل لك فقط ولا تخترع أي رقم.
+- إذا طلب المستخدم أمر مثل "حوّل قائمة الدخل إلى رواجع وصدّره إكسل"، أرسل ["navigate" لـ pipeline1, "export_excel" لـ 1].
+- إذا طلب مقارنة فرعين، استخدم بيانات الفروع من السياق واشرح الفرق بالأرقام الدقيقة في replyAr مع action "compare_branches".`;
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+
+  app.post('/api/gas-proxy', async (req, res) => {
+    try {
+      const { webAppUrl, method, action, payload } = req.body ?? {};
+      if (typeof webAppUrl !== 'string' || !webAppUrl.trim()) {
+        res.status(400).json({ ok: false, error: 'يرجى إدخال رابط Web App الخاص بـ Google Apps Script.' });
+        return;
+      }
+
+      const httpMethod: 'GET' | 'POST' = method === 'POST' ? 'POST' : 'GET';
+      const actionStr = typeof action === 'string' ? action : 'ping';
+
+      if (httpMethod === 'GET' && !ALLOWED_GET_ACTIONS.has(actionStr)) {
+        res.status(400).json({ ok: false, error: 'الإجراء المطلوب غير مدعوم.' });
+        return;
+      }
+      if (httpMethod === 'POST' && !ALLOWED_POST_ACTIONS.has(actionStr)) {
+        res.status(400).json({ ok: false, error: 'الإجراء المطلوب غير مدعوم.' });
+        return;
+      }
+
+      const safeUrl = assertAllowedGasUrl(webAppUrl);
+      let bodyString: string | undefined;
+
+      if (httpMethod === 'GET') {
+        safeUrl.searchParams.set('action', actionStr);
+      } else {
+        const postBody =
+          payload && typeof payload === 'object'
+            ? { ...payload, action: actionStr }
+            : { action: actionStr };
+        bodyString = JSON.stringify(postBody);
+      }
+
+      const { status, text } = await fetchGasWithSafeRedirects(safeUrl, httpMethod, bodyString);
+
+      if (status < 200 || status >= 300) {
+        res.status(502).json({
+          ok: false,
+          error: `تعذر الاتصال بـ Google Apps Script (رمز الاستجابة ${status}). تأكد من نشر السكريبت بصلاحية Anyone.`,
+        });
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        res.status(502).json({
+          ok: false,
+          error: 'الاستجابة ليست بصيغة JSON. تأكد من لصق كود Code.gs كاملاً ونشره بصلاحية Who has access: Anyone.',
+        });
+        return;
+      }
+
+      res.json(parsed);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء الاتصال بـ Google Sheet.';
+      res.status(400).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/assistant', async (req, res) => {
+    try {
+      const { prompt, context } = req.body ?? {};
+      if (typeof prompt !== 'string' || !prompt.trim()) {
+        res.status(400).json({ error: 'يرجى كتابة أو نطق الأمر المطلوب.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'مفتاح المساعد الذكي غير مهيأ حالياً في الخادم.',
+        });
+        return;
+      }
+
+      const safeContext = context ? JSON.stringify(context).slice(0, 14000) : '{}';
+      const userMessage = `سياق التطبيق المالي الحالي:\n${safeContext}\n\nأمر المستخدم:\n${prompt.trim()}`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: SYSTEM_INSTRUCTION,
+        input: userMessage,
+        store: false,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              replyAr: { type: 'string' },
+              actions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string' },
+                    payload: { type: 'object' },
+                  },
+                  required: ['type', 'payload'],
+                },
+              },
+            },
+            required: ['replyAr', 'actions'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'لم يُرجع المساعد الذكي استجابة صالحة.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText);
+      res.json({
+        replyAr: typeof parsed.replyAr === 'string' ? parsed.replyAr : 'تم تنفيذ الطلب.',
+        actions: Array.isArray(parsed.actions) ? parsed.actions : [],
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء معالجة الطلب.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  if (process.env.NODE_ENV === 'production') {
+    const distPath = path.resolve(__dirname);
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,924 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  Database,
+  GitMerge,
+  Landmark,
+  LayoutDashboard,
+  Menu,
+  Receipt,
+  RotateCcw,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  COMPANY_INFO,
+  type ActiveTab,
+  type AnalyticalTableReport,
+  type AssistantMessage,
+  type BalanceSheetLine,
+  type BudgetGrowthSettings,
+  type CustomPayrollColumn,
+  type GasConfig,
+  type IncomeStatementLine,
+  type IngestionStats,
+  type PayrollEmployeeRaw,
+  type PayrollSettings,
+  type RawSheetPreview,
+} from './types/finance';
+import {
+  DEFAULT_BUDGET_SETTINGS,
+  DEFAULT_PAYROLL_SETTINGS,
+  SAMPLE_BALANCE_LINES,
+  SAMPLE_INCOME_LINES,
+  SAMPLE_OPENING_ACCUM_DEPR,
+  SAMPLE_PAYROLL_EMPLOYEES,
+} from './data/srdcSampleData';
+import {
+  computePipeline1,
+  computePipeline2,
+  computePipeline3,
+  computePipeline4,
+  computePipeline5,
+} from './utils/financialEngine';
+import {
+  ingestBalanceSheetFile,
+  ingestIncomeStatementFile,
+  ingestPayrollFile,
+} from './utils/ingestionEngine';
+import {
+  exportPipeline1Excel,
+  exportPipeline2Excel,
+  exportPipeline3Excel,
+  exportPipeline4Excel,
+  exportPipeline5Excel,
+} from './utils/excelExport';
+import { CompanyLogo } from './components/CompanyLogo';
+import { HubOverviewView } from './components/HubOverviewView';
+import { Pipeline1View } from './components/Pipeline1View';
+import { Pipeline2View } from './components/Pipeline2View';
+import { Pipeline3View } from './components/Pipeline3View';
+import { Pipeline4View } from './components/Pipeline4View';
+import { Pipeline5View } from './components/Pipeline5View';
+import { GoogleSheetsView } from './components/GoogleSheetsView';
+import { SmartAssistantBar } from './components/SmartAssistantBar';
+
+const STORE = {
+  income: 'srdc_v3_income',
+  balance: 'srdc_v3_balance',
+  payroll: 'srdc_v3_payroll',
+  payrollSettings: 'srdc_v3_payroll_settings',
+  budgetSettings: 'srdc_v3_budget_settings',
+  openingDepr: 'srdc_v3_opening_depr',
+  period: 'srdc_v3_period',
+  targetYear: 'srdc_v3_year',
+  gas: 'srdc_v3_gas',
+};
+
+function readStore<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const NAV_ITEMS: { id: ActiveTab; label: string; badge?: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'hub', label: 'لوحة المسارات الخمسة', icon: LayoutDashboard },
+  { id: 'pipeline1', label: 'قائمة الدخل ← الراجعة', badge: '1', icon: Receipt },
+  { id: 'pipeline2', label: 'الميزانية ← المركز المالي', badge: '2', icon: Landmark },
+  { id: 'pipeline3', label: 'الدمج والمطابقة الشاملة', badge: '3', icon: GitMerge },
+  { id: 'pipeline4', label: 'المرتبات والعنصر البشري', badge: '4', icon: Users },
+  { id: 'pipeline5', label: 'الموازنة والتقارير التحليلية', badge: '5', icon: BarChart3 },
+  { id: 'sheets', label: 'ربط Google Sheet', icon: Database },
+];
+
+interface ToastState {
+  message: string;
+  isError: boolean;
+}
+
+interface AssistantAction {
+  type: string;
+  payload?: Record<string, unknown>;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('hub');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [periodLabel, setPeriodLabel] = useState<string>(() => readStore(STORE.period, 'ديسمبر 2026'));
+  const [targetYear, setTargetYear] = useState<string>(() => readStore(STORE.targetYear, '2027'));
+
+  const [incomeLines, setIncomeLines] = useState<IncomeStatementLine[]>(() =>
+    readStore(STORE.income, SAMPLE_INCOME_LINES)
+  );
+  const [balanceLines, setBalanceLines] = useState<BalanceSheetLine[]>(() =>
+    readStore(STORE.balance, SAMPLE_BALANCE_LINES)
+  );
+  const [employees, setEmployees] = useState<PayrollEmployeeRaw[]>(() =>
+    readStore(STORE.payroll, SAMPLE_PAYROLL_EMPLOYEES)
+  );
+  const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(() =>
+    readStore(STORE.payrollSettings, DEFAULT_PAYROLL_SETTINGS)
+  );
+  const [budgetSettings, setBudgetSettings] = useState<BudgetGrowthSettings>(() =>
+    readStore(STORE.budgetSettings, DEFAULT_BUDGET_SETTINGS)
+  );
+  const [openingAccumDepr, setOpeningAccumDepr] = useState<number | null>(() =>
+    readStore(STORE.openingDepr, SAMPLE_OPENING_ACCUM_DEPR)
+  );
+  const [gasConfig, setGasConfig] = useState<GasConfig>(() =>
+    readStore(STORE.gas, { webAppUrl: '' })
+  );
+
+  // Raw upload previews & cleaning statistics for Side-by-Side Comparison
+  const [p1Raw, setP1Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
+  const [p2Raw, setP2Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
+  const [p4Raw, setP4Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
+  const [customReports, setCustomReports] = useState<AnalyticalTableReport[]>([]);
+
+  const [messages, setMessages] = useState<AssistantMessage[]>([]);
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [isTestingGas, setIsTestingGas] = useState(false);
+  const [isSyncingGas, setIsSyncingGas] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Persist user edits automatically
+  useEffect(() => {
+    try { localStorage.setItem(STORE.income, JSON.stringify(incomeLines)); } catch { /* ignore */ }
+  }, [incomeLines]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.balance, JSON.stringify(balanceLines)); } catch { /* ignore */ }
+  }, [balanceLines]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.payroll, JSON.stringify(employees)); } catch { /* ignore */ }
+  }, [employees]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.payrollSettings, JSON.stringify(payrollSettings)); } catch { /* ignore */ }
+  }, [payrollSettings]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.budgetSettings, JSON.stringify(budgetSettings)); } catch { /* ignore */ }
+  }, [budgetSettings]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.openingDepr, JSON.stringify(openingAccumDepr)); } catch { /* ignore */ }
+  }, [openingAccumDepr]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.period, JSON.stringify(periodLabel)); } catch { /* ignore */ }
+  }, [periodLabel]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.targetYear, JSON.stringify(targetYear)); } catch { /* ignore */ }
+  }, [targetYear]);
+  useEffect(() => {
+    try { localStorage.setItem(STORE.gas, JSON.stringify(gasConfig)); } catch { /* ignore */ }
+  }, [gasConfig]);
+
+  // Live reactive computation across ALL 5 pipelines!
+  const p1 = useMemo(() => computePipeline1(incomeLines), [incomeLines]);
+  const p2 = useMemo(() => computePipeline2(balanceLines), [balanceLines]);
+  const p4 = useMemo(
+    () => computePipeline4(employees, payrollSettings),
+    [employees, payrollSettings]
+  );
+  const p3 = useMemo(
+    () => computePipeline3(p1, p2, p4.grandTotals.monthlyTotal, openingAccumDepr),
+    [p1, p2, p4.grandTotals.monthlyTotal, openingAccumDepr]
+  );
+  const p5 = useMemo(
+    () => computePipeline5(p1, p2, p4, budgetSettings, payrollSettings, targetYear),
+    [p1, p2, p4, budgetSettings, payrollSettings, targetYear]
+  );
+
+  const notify = (message: string, isError = false) => {
+    setToast({ message, isError });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.message === message ? null : curr));
+    }, 4500);
+  };
+
+  // Upload handlers for real Excel / CSV files
+  const handleUploadP1 = async (file: File) => {
+    try {
+      const res = await ingestIncomeStatementFile(file);
+      setIncomeLines(res.lines);
+      setP1Raw({ sheets: res.rawSheets, stats: res.stats });
+      notify(`تم استيراد وتنظيف قائمة الدخل (${res.lines.length} بند) وتحويلها إلى راجعة شهرية.`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'تعذر قراءة ملف قائمة الدخل.', true);
+    }
+  };
+
+  const handleUploadP2 = async (file: File) => {
+    try {
+      const res = await ingestBalanceSheetFile(file);
+      setBalanceLines(res.lines);
+      setP2Raw({ sheets: res.rawSheets, stats: res.stats });
+      notify(`تم استيراد وتنظيف الميزانية العمومية (${res.lines.length} بند) وفحص التوازن.`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'تعذر قراءة ملف الميزانية العمومية.', true);
+    }
+  };
+
+  const handleUploadP4 = async (file: File) => {
+    try {
+      const res = await ingestPayrollFile(file);
+      setEmployees(res.employees);
+      setP4Raw({ sheets: res.rawSheets, stats: res.stats });
+      notify(`تم استيراد وتنظيف جداول المرتبات (${res.employees.length} موظف) وإعادة الحساب.`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'تعذر قراءة ملف المرتبات.', true);
+    }
+  };
+
+  const handleRestoreSample = () => {
+    setIncomeLines(SAMPLE_INCOME_LINES);
+    setBalanceLines(SAMPLE_BALANCE_LINES);
+    setEmployees(SAMPLE_PAYROLL_EMPLOYEES);
+    setPayrollSettings(DEFAULT_PAYROLL_SETTINGS);
+    setBudgetSettings(DEFAULT_BUDGET_SETTINGS);
+    setOpeningAccumDepr(SAMPLE_OPENING_ACCUM_DEPR);
+    setP1Raw(null);
+    setP2Raw(null);
+    setP4Raw(null);
+    setCustomReports([]);
+    notify('تمت استعادة البيانات التجريبية المطابقة لهيكل شركة التنمية الريفية السودانية.');
+  };
+
+  const handleSyncProfitToBalance = () => {
+    setBalanceLines((prev) => {
+      const hasProfit = prev.some((l) => l.category === 'period_profit');
+      if (hasProfit) {
+        return prev.map((l) =>
+          l.category === 'period_profit' ? { ...l, amount: p1.netProfit } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `bs-profit-${Date.now()}`,
+          label: 'صافي ربح الفترة الحالية',
+          category: 'period_profit',
+          amount: p1.netProfit,
+        },
+      ];
+    });
+    notify('تم ترحيل صافي ربح قائمة الدخل إلى بند أرباح الفترة في الميزانية العمومية.');
+  };
+
+  const handleSyncPayrollToIncome = () => {
+    setIncomeLines((prev) => {
+      const hasPay = prev.some((l) => l.category === 'payroll_expense');
+      if (hasPay) {
+        let updatedFirst = false;
+        return prev.map((l) => {
+          if (l.category === 'payroll_expense' && !updatedFirst) {
+            updatedFirst = true;
+            return { ...l, currentAmount: p4.grandTotals.monthlyTotal };
+          }
+          return l;
+        });
+      }
+      return [
+        ...prev,
+        {
+          id: `inc-pay-${Date.now()}`,
+          label: 'المرتبات والأجور والبدلات الشهرية',
+          category: 'payroll_expense',
+          currentAmount: p4.grandTotals.monthlyTotal,
+          previousAmount: 0,
+        },
+      ];
+    });
+    notify('تمت مزامنة بند المرتبات في قائمة الدخل مع جملة المرتب الشهري في المسار (4).');
+  };
+
+  // Google Sheets / Apps Script proxy calls
+  const callGasProxy = async (
+    webAppUrl: string,
+    method: 'GET' | 'POST',
+    action: string,
+    payload?: Record<string, unknown>
+  ) => {
+    const res = await fetch('/api/gas-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webAppUrl, method, action, payload }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || 'تعذر الاتصال بـ Google Sheet.');
+    }
+    return data;
+  };
+
+  const handleTestGas = async (url: string) => {
+    setIsTestingGas(true);
+    try {
+      const data = await callGasProxy(url, 'GET', 'ping');
+      setGasConfig((prev) => ({
+        ...prev,
+        webAppUrl: url,
+        connectedSheetName: typeof data.sheetName === 'string' ? data.sheetName : prev.connectedSheetName,
+        connectedSheetUrl: typeof data.sheetUrl === 'string' ? data.sheetUrl : prev.connectedSheetUrl,
+      }));
+      notify(`تم الاتصال بنجاح بملف: ${data.sheetName || 'Google Sheet'}`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'فشل اختبار الاتصال.', true);
+    } finally {
+      setIsTestingGas(false);
+    }
+  };
+
+  const handleSyncSummaryToSheet = async () => {
+    if (!gasConfig.webAppUrl) return;
+    setIsSyncingGas(true);
+    try {
+      const docPayload = {
+        id: `sync-${Date.now()}`,
+        category: 'budget',
+        fileName: `ملخص_المسارات_${periodLabel}`,
+        periodLabel,
+        rowCount: p4.humanCapitalTable.length + p3.checks.length,
+        uploadedAt: new Date().toLocaleDateString('ar-SD'),
+        sheets: [
+          {
+            name: 'ملخص_المسارات',
+            headers: ['المؤشر', 'القيمة', 'الملاحظة'],
+            rows: [
+              ['إجمالي الإيرادات الشهرية', p1.totalRevenues, periodLabel],
+              ['صافي الربح الشهري', p1.netProfit, p1.isReconciled ? 'مطابق' : 'غير مطابق'],
+              ['إجمالي الأصول', p2.totalAssets, p2.isBalanced ? 'متوازن' : 'غير متوازن'],
+              ['إجمالي المرتبات الشهرية', p4.grandTotals.monthlyTotal, `نسبة ${payrollSettings.ratePercent}%`],
+              ['التكلفة السنوية للعنصر البشري', p4.grandTotals.comprehensiveAnnualCost, targetYear],
+              ['صافي الربح التقديري للموازنة', p5.netProfit2027, targetYear],
+            ],
+          },
+        ],
+      };
+      const data = await callGasProxy(gasConfig.webAppUrl, 'POST', 'saveDocument', {
+        document: docPayload,
+      });
+      setGasConfig((prev) => ({
+        ...prev,
+        lastSyncedAt: new Date().toLocaleString('ar-SD'),
+        connectedSheetUrl: typeof data.sheetUrl === 'string' ? data.sheetUrl : prev.connectedSheetUrl,
+      }));
+      notify('تم ترحيل ملخص المسارات الخمسة إلى Google Sheet بنجاح.');
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'فشل الترحيل إلى Google Sheet.', true);
+    } finally {
+      setIsSyncingGas(false);
+    }
+  };
+
+  // Unlimited Voice & Text Smart Assistant Execution Engine
+  const handleAssistantCommand = async (promptText: string) => {
+    const userMsg: AssistantMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: promptText,
+      timestamp: new Date().toLocaleTimeString('ar-SD', { hour: '2-digit', minute: '2-digit' }),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setAssistantLoading(true);
+
+    try {
+      const context = {
+        activeTab,
+        periodLabel,
+        targetYear,
+        pipeline1: {
+          totalRevenues: p1.totalRevenues,
+          grossProfit: p1.grossProfit,
+          totalOpexAndAdmin: p1.totalOpexAndAdmin,
+          netProfit: p1.netProfit,
+          isReconciled: p1.isReconciled,
+        },
+        pipeline2: {
+          totalAssets: p2.totalAssets,
+          totalLiabilities: p2.totalLiabilities,
+          totalEquity: p2.totalEquity,
+          balanceDiff: p2.balanceDiff,
+          isBalanced: p2.isBalanced,
+          currentRatio: p2.currentRatio,
+          debtRatioPercent: p2.debtRatioPercent,
+        },
+        pipeline3: {
+          allMatched: p3.allMatched,
+          checks: p3.checks.map((c) => ({ name: c.name, diff: c.diff, matched: c.isMatched })),
+        },
+        pipeline4: {
+          ratePercent: payrollSettings.ratePercent,
+          applyScope: payrollSettings.applyScope,
+          clothingMonths: payrollSettings.clothingMonths,
+          employeeCount: p4.grandTotals.employeeCount,
+          monthlyTotal: p4.grandTotals.monthlyTotal,
+          comprehensiveAnnualCost: p4.grandTotals.comprehensiveAnnualCost,
+          branches: p4.humanCapitalTable.map((hc) => ({
+            branch: hc.branch,
+            employeeCount: hc.employeeCount,
+            monthlyPayroll: hc.monthlyPayroll,
+            annualPayroll: hc.annualPayroll,
+            clothingAllowance: hc.clothingAllowance,
+            comprehensiveAnnualCost: hc.comprehensiveAnnualCost,
+          })),
+        },
+        pipeline5: {
+          revenueGrowthPercent: budgetSettings.revenueGrowthPercent,
+          totalRevenue2027: p5.totalRevenue2027,
+          totalExpense2027: p5.totalExpense2027,
+          netProfit2027: p5.netProfit2027,
+        },
+      };
+
+      const res = await fetch('/api/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptText, context }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تنفيذ الأمر.');
+
+      const executed: string[] = [];
+      const actions: AssistantAction[] = Array.isArray(data.actions) ? data.actions : [];
+
+      for (const act of actions) {
+        const p = act.payload ?? {};
+        switch (act.type) {
+          case 'navigate': {
+            const validTabs: ActiveTab[] = ['hub', 'pipeline1', 'pipeline2', 'pipeline3', 'pipeline4', 'pipeline5', 'sheets'];
+            if (typeof p.tab === 'string' && validTabs.includes(p.tab as ActiveTab)) {
+              setActiveTab(p.tab as ActiveTab);
+              executed.push(`الانتقال إلى ${NAV_ITEMS.find((n) => n.id === p.tab)?.label ?? p.tab}`);
+            }
+            break;
+          }
+          case 'set_rate_percent': {
+            if (typeof p.percent === 'number' && Number.isFinite(p.percent)) {
+              setPayrollSettings((prev) => ({ ...prev, ratePercent: p.percent as number }));
+              executed.push(`تحديث نسبة الزيادة (Rate_Cell) إلى ${p.percent}%`);
+            }
+            break;
+          }
+          case 'set_apply_scope': {
+            if (p.scope === 'basic_and_linked' || p.scope === 'total_gross') {
+              setPayrollSettings((prev) => ({ ...prev, applyScope: p.scope as PayrollSettings['applyScope'] }));
+              executed.push(`تغيير نطاق تطبيق النسبة إلى ${p.scope === 'total_gross' ? 'إجمالي المرتب' : 'الأساسي والبدلات النسبية'}`);
+            }
+            break;
+          }
+          case 'set_clothing_months': {
+            if (typeof p.months === 'number' && p.months >= 0) {
+              setPayrollSettings((prev) => ({ ...prev, clothingMonths: p.months as number }));
+              executed.push(`ضبط بدل اللبس على ${p.months} شهور`);
+            }
+            break;
+          }
+          case 'add_custom_column': {
+            if (typeof p.label === 'string' && p.label.trim() && (typeof p.formula === 'string' || typeof p.formula === 'number')) {
+              const col: CustomPayrollColumn = {
+                id: `col-ai-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+                label: p.label.trim(),
+                formula: String(p.formula).trim(),
+                branchFilter: typeof p.branchFilter === 'string' && p.branchFilter.trim() ? p.branchFilter.trim() : undefined,
+                includeInMonthly: p.includeInMonthly !== false,
+              };
+              setPayrollSettings((prev) => ({ ...prev, customColumns: [...prev.customColumns, col] }));
+              executed.push(`إضافة عمود «${col.label}» (${col.formula})${col.branchFilter ? ` لفرع ${col.branchFilter}` : ''}`);
+            }
+            break;
+          }
+          case 'remove_custom_column': {
+            if (typeof p.label === 'string') {
+              const target = p.label.trim();
+              setPayrollSettings((prev) => ({
+                ...prev,
+                customColumns: prev.customColumns.filter((c) => !c.label.includes(target)),
+              }));
+              executed.push(`إزالة عمود «${target}»`);
+            }
+            break;
+          }
+          case 'add_employee': {
+            if (typeof p.name === 'string' && typeof p.basic === 'number') {
+              setEmployees((prev) => [
+                ...prev,
+                {
+                  id: `emp-ai-${Date.now()}`,
+                  branch: typeof p.branch === 'string' ? p.branch : 'الخرطوم المقرن',
+                  name: p.name as string,
+                  grade: typeof p.grade === 'string' ? p.grade : 'الدرجة الرابعة',
+                  basic: p.basic as number,
+                  hospitality: typeof p.hospitality === 'number' ? p.hospitality : 0,
+                  housing: typeof p.housing === 'number' ? p.housing : 0,
+                  professional: typeof p.professional === 'number' ? p.professional : 0,
+                  mileage: 0,
+                  costOfLiving: 0,
+                  expenses: 0,
+                  childrenAllowance: 0,
+                  familyAllowance: 0,
+                  extraAllowances: 0,
+                  annualBonus: 0,
+                },
+              ]);
+              executed.push(`إضافة الموظف «${p.name}»`);
+            }
+            break;
+          }
+          case 'delete_employee': {
+            if (typeof p.name === 'string' && p.name.trim()) {
+              const q = p.name.trim();
+              setEmployees((prev) => prev.filter((e) => !e.name.includes(q)));
+              executed.push(`حذف الموظف المطابق لـ «${q}»`);
+            }
+            break;
+          }
+          case 'update_budget_growth': {
+            const patch: Partial<BudgetGrowthSettings> = {};
+            if (typeof p.revenueGrowthPercent === 'number') patch.revenueGrowthPercent = p.revenueGrowthPercent;
+            if (typeof p.directCostGrowthPercent === 'number') patch.directCostGrowthPercent = p.directCostGrowthPercent;
+            if (typeof p.adminExpenseGrowthPercent === 'number') patch.adminExpenseGrowthPercent = p.adminExpenseGrowthPercent;
+            if (typeof p.taxZakatRatePercent === 'number') patch.taxZakatRatePercent = p.taxZakatRatePercent;
+            if (typeof p.capexBudget2027 === 'number') patch.capexBudget2027 = p.capexBudget2027;
+            if (typeof p.linkPayrollToPipeline4 === 'boolean') patch.linkPayrollToPipeline4 = p.linkPayrollToPipeline4;
+            setBudgetSettings((prev) => ({ ...prev, ...patch }));
+            executed.push('تحديث افتراضات النمو في الموازنة التقديرية');
+            break;
+          }
+          case 'update_income_line': {
+            if (typeof p.labelMatch === 'string') {
+              const q = p.labelMatch.trim();
+              setIncomeLines((prev) =>
+                prev.map((l) =>
+                  l.label.includes(q)
+                    ? {
+                        ...l,
+                        currentAmount: typeof p.currentAmount === 'number' ? p.currentAmount : l.currentAmount,
+                        previousAmount: typeof p.previousAmount === 'number' ? p.previousAmount : l.previousAmount,
+                      }
+                    : l
+                )
+              );
+              executed.push(`تحديث بند قائمة الدخل «${q}»`);
+            }
+            break;
+          }
+          case 'update_balance_line': {
+            if (typeof p.labelMatch === 'string' && typeof p.amount === 'number') {
+              const q = p.labelMatch.trim();
+              setBalanceLines((prev) =>
+                prev.map((l) => (l.label.includes(q) ? { ...l, amount: p.amount as number } : l))
+              );
+              executed.push(`تحديث بند الميزانية «${q}»`);
+            }
+            break;
+          }
+          case 'export_excel': {
+            const pipe = Number(p.pipeline);
+            if (pipe === 1) { await exportPipeline1Excel(p1, periodLabel); executed.push('تصدير راجعة قائمة الدخل (Excel)'); }
+            else if (pipe === 2) { await exportPipeline2Excel(p2, periodLabel); executed.push('تصدير راجعة المركز المالي (Excel)'); }
+            else if (pipe === 3) { await exportPipeline3Excel(p1, p2, p3, periodLabel); executed.push('تصدير الرواجع الشاملة (Excel)'); }
+            else if (pipe === 4) { await exportPipeline4Excel(p4, payrollSettings, targetYear); executed.push(`تصدير مرتبات ${targetYear} (Excel)`); }
+            else if (pipe === 5) { await exportPipeline5Excel(p1, p2, p4, p5, payrollSettings, budgetSettings, targetYear); executed.push(`تصدير موازنة ${targetYear} (Excel)`); }
+            break;
+          }
+          case 'print_pdf': {
+            window.setTimeout(() => window.print(), 250);
+            executed.push('فتح معاينة الطباعة / حفظ PDF');
+            break;
+          }
+          case 'create_custom_report': {
+            if (typeof p.title === 'string' && typeof p.narrative === 'string') {
+              const newRep: AnalyticalTableReport = {
+                id: `rep-ai-${Date.now()}`,
+                tableTitle: p.title,
+                scope: 'custom',
+                narrative: p.narrative,
+                kpis: Array.isArray(p.kpis)
+                  ? (p.kpis as { label: string; value: string }[]).slice(0, 4)
+                  : [],
+                topDrivers: [],
+                auditNotesAndRecommendations: Array.isArray(p.recommendations)
+                  ? (p.recommendations as string[])
+                  : [],
+              };
+              setCustomReports((prev) => [newRep, ...prev]);
+              setActiveTab('pipeline5');
+              executed.push(`إنشاء تقرير تحليلي: «${p.title}»`);
+            }
+            break;
+          }
+          case 'compare_branches': {
+            executed.push('مقارنة الفرعين المحددين');
+            break;
+          }
+        }
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: typeof data.replyAr === 'string' ? data.replyAr : 'تم تنفيذ الطلب بنجاح.',
+          timestamp: new Date().toLocaleTimeString('ar-SD', { hour: '2-digit', minute: '2-digit' }),
+          actionsExecuted: executed.length > 0 ? executed : undefined,
+        },
+      ]);
+    } catch (err: unknown) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: 'assistant',
+          text: err instanceof Error ? err.message : 'حدث خطأ أثناء تنفيذ الأمر.',
+          timestamp: new Date().toLocaleTimeString('ar-SD', { hour: '2-digit', minute: '2-digit' }),
+          error: true,
+        },
+      ]);
+    } finally {
+      setAssistantLoading(false);
+    }
+  };
+
+  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F6F9] text-[#0B1F3A]">
+      {mobileMenuOpen && (
+        <div
+          className="no-print fixed inset-0 z-40 bg-black/45 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      {/* Navy Corporate Sidebar */}
+      <aside
+        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-64 shrink-0 bg-[#0B1F3A] text-white flex flex-col justify-between transition-transform duration-200 ${
+          mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="overflow-y-auto">
+          <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CompanyLogo size={42} className="border-[#C89B3C]/60" />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-extrabold leading-snug text-white">
+                  {COMPANY_INFO.nameAr}
+                </div>
+                <div
+                  dir="ltr"
+                  className="text-[9.5px] font-medium text-[#C89B3C] tracking-wide leading-tight mt-0.5 text-right break-words"
+                >
+                  {COMPANY_INFO.nameEn}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="lg:hidden p-1 text-white/70 hover:text-white cursor-pointer"
+              aria-label="إغلاق القائمة"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <nav className="p-2.5 space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#122E53] text-white border-r-4 border-[#C89B3C]'
+                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#C89B3C]' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge && (
+                    <span className="w-5 h-5 rounded bg-white/10 text-[10px] font-bold text-[#C89B3C] flex items-center justify-center shrink-0">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="p-3.5 border-t border-white/10 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between text-slate-300">
+            <span>التوازن المالي:</span>
+            <span className={`font-bold ${p2.isBalanced ? 'text-[#34D399]' : 'text-red-300'}`}>
+              {p2.isBalanced ? 'متوازن' : 'غير متوازن'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-slate-300">
+            <span>نسبة الزيادة الحالية:</span>
+            <span dir="ltr" className="font-mono font-bold text-[#C89B3C]">
+              {payrollSettings.ratePercent}%
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRestoreSample}
+            className="w-full py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة البيانات التجريبية</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {/* Clean Single-Row Top Header */}
+        <header className="no-print sticky top-0 z-20 bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-lg text-[#0B1F3A] hover:bg-slate-100 cursor-pointer shrink-0"
+              aria-label="فتح القائمة"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <CompanyLogo size={34} className="lg:hidden border-slate-200" />
+            <h1 className="text-sm sm:text-base font-extrabold text-[#0B1F3A] truncate">
+              {currentNav.label}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-[#0B1F3A] whitespace-nowrap">
+              الفترة: {periodLabel}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('pipeline4')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-[#047857] text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <span>النسبة:</span>
+              <span dir="ltr" className="font-mono">{payrollSettings.ratePercent}%</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Inline Toast */}
+        {toast && (
+          <div className="no-print px-4 sm:px-6 pt-3">
+            <div
+              className={`max-w-[1440px] mx-auto px-4 py-2.5 rounded-lg text-xs font-bold flex items-center gap-2 border ${
+                toast.isError
+                  ? 'bg-[#FEF2F2] text-[#DC2626] border-red-200'
+                  : 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
+              }`}
+            >
+              {toast.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+              <span>{toast.message}</span>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
+          {activeTab === 'hub' && (
+            <HubOverviewView
+              p1={p1}
+              p2={p2}
+              p3={p3}
+              p4={p4}
+              p5={p5}
+              ratePercent={payrollSettings.ratePercent}
+              targetYear={targetYear}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'pipeline1' && (
+            <Pipeline1View
+              p1={p1}
+              periodLabel={periodLabel}
+              onPeriodChange={setPeriodLabel}
+              onUpdateLine={(id, patch) =>
+                setIncomeLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
+              }
+              onAddLine={(line) => setIncomeLines((prev) => [...prev, line])}
+              onDeleteLine={(id) => setIncomeLines((prev) => prev.filter((l) => l.id !== id))}
+              onUploadFile={handleUploadP1}
+              rawSheets={p1Raw?.sheets}
+              stats={p1Raw?.stats}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'pipeline2' && (
+            <Pipeline2View
+              p2={p2}
+              periodLabel={periodLabel}
+              onUpdateLine={(id, patch) =>
+                setBalanceLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
+              }
+              onAddLine={(line) => setBalanceLines((prev) => [...prev, line])}
+              onDeleteLine={(id) => setBalanceLines((prev) => prev.filter((l) => l.id !== id))}
+              onUploadFile={handleUploadP2}
+              rawSheets={p2Raw?.sheets}
+              stats={p2Raw?.stats}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'pipeline3' && (
+            <Pipeline3View
+              p1={p1}
+              p2={p2}
+              p3={p3}
+              periodLabel={periodLabel}
+              openingAccumDepr={openingAccumDepr}
+              onOpeningAccumDeprChange={setOpeningAccumDepr}
+              onSyncProfitToBalance={handleSyncProfitToBalance}
+              onSyncPayrollToIncome={handleSyncPayrollToIncome}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'pipeline4' && (
+            <Pipeline4View
+              p4={p4}
+              settings={payrollSettings}
+              yearLabel={targetYear}
+              onYearChange={setTargetYear}
+              onUpdateSettings={(patch) => setPayrollSettings((prev) => ({ ...prev, ...patch }))}
+              onUpdateEmployee={(id, patch) =>
+                setEmployees((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)))
+              }
+              onAddEmployee={(emp) => setEmployees((prev) => [...prev, emp])}
+              onDeleteEmployee={(id) => setEmployees((prev) => prev.filter((e) => e.id !== id))}
+              onAddCustomColumn={(col) =>
+                setPayrollSettings((prev) => ({ ...prev, customColumns: [...prev.customColumns, col] }))
+              }
+              onRemoveCustomColumn={(id) =>
+                setPayrollSettings((prev) => ({
+                  ...prev,
+                  customColumns: prev.customColumns.filter((c) => c.id !== id),
+                }))
+              }
+              onUploadFile={handleUploadP4}
+              rawSheets={p4Raw?.sheets}
+              stats={p4Raw?.stats}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'pipeline5' && (
+            <Pipeline5View
+              p1={p1}
+              p2={p2}
+              p4={p4}
+              p5={p5}
+              budgetSettings={budgetSettings}
+              payrollSettings={payrollSettings}
+              customReports={customReports}
+              yearLabel={targetYear}
+              onUpdateBudgetSettings={(patch) =>
+                setBudgetSettings((prev) => ({ ...prev, ...patch }))
+              }
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'sheets' && (
+            <GoogleSheetsView
+              gasConfig={gasConfig}
+              onSaveGasConfig={setGasConfig}
+              onTestConnection={handleTestGas}
+              onSyncSummaryToSheet={handleSyncSummaryToSheet}
+              isTesting={isTestingGas}
+              isSyncing={isSyncingGas}
+              onNotify={notify}
+            />
+          )}
+        </main>
+
+        <SmartAssistantBar
+          messages={messages}
+          isLoading={assistantLoading}
+          onSendCommand={handleAssistantCommand}
+        />
+      </div>
+    </div>
+  );
+}
