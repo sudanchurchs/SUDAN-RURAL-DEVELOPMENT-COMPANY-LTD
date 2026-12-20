@@ -606,7 +606,16 @@ export function computePipeline4(
         customValues[col.id] = 0;
         continue;
       }
-      const val = round2(evaluateSafeFormula(col.formula, evalVars));
+      let val = 0;
+      if (col.formula === 'uploaded') {
+        const rawUploaded = cleanNumericCell(emp.extraMeta?.[col.label]).num;
+        val =
+          settings.applyScope === 'total_gross'
+            ? round2(rawUploaded * (1 + rate))
+            : round2(rawUploaded);
+      } else {
+        val = round2(evaluateSafeFormula(col.formula, evalVars));
+      }
       customValues[col.id] = val;
       if (col.includeInMonthly) {
         customTotalMonthly = round2(customTotalMonthly + val);

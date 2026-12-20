@@ -5,12 +5,16 @@ import {
   CloudUpload,
   Copy,
   Database,
+  Download,
   ExternalLink,
   Loader2,
   RefreshCw,
 } from 'lucide-react';
 import type { GasConfig } from '../types/finance';
-import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/googleAppsScriptTemplate';
+import {
+  GOOGLE_APPS_SCRIPT_CODE,
+  GOOGLE_APPS_SCRIPT_VERSION,
+} from '../utils/googleAppsScriptTemplate';
 
 interface GoogleSheetsViewProps {
   gasConfig: GasConfig;
@@ -54,6 +58,22 @@ export function GoogleSheetsView({
     } catch {
       onNotify('تعذر نسخ الكود.', true);
     }
+  };
+
+  const handleDownloadCode = () => {
+    const blob = new Blob([GOOGLE_APPS_SCRIPT_CODE], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Code_v${GOOGLE_APPS_SCRIPT_VERSION}.gs`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    onNotify('تم تنزيل كود Google Apps Script المحدّث بنجاح.');
   };
 
   const safeSheetUrl =
@@ -148,17 +168,37 @@ export function GoogleSheetsView({
 
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className="text-sm font-extrabold text-[#0B1F3A]">
-            كود Google Apps Script الجاهز للنسخ (Code.gs)
-          </h3>
-          <button
-            type="button"
-            onClick={() => void handleCopyCode()}
-            className="px-3.5 py-2 rounded-lg bg-[#F8F0DC] text-[#0B1F3A] border border-[#C89B3C]/40 text-xs font-bold hover:bg-[#f0e2be] flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            {copiedCode ? <Check className="w-4 h-4 text-[#059669]" /> : <Copy className="w-4 h-4 text-[#8C6A1D]" />}
-            <span>{copiedCode ? 'تم النسخ' : 'نسخ كود Code.gs'}</span>
-          </button>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-extrabold text-[#0B1F3A]">
+                كود Google Apps Script المحدّث (Code.gs)
+              </h3>
+              <span className="text-[11px] font-bold text-[#047857]">
+                الإصدار v{GOOGLE_APPS_SCRIPT_VERSION}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              إذا سبق ولصقت نسخة أقدم في Google Sheet، استبدلها بهذا الكود ثم اضغط Deploy ← Manage deployments ← Edit ← New version لتفعيل مزامنة النماذج المرجعية والبنود الإضافية وجميع المسارات الخمسة.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadCode}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-[#0B1F3A] text-xs font-bold hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#0B1F3A]" />
+              <span>تنزيل Code.gs</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyCode()}
+              className="px-3.5 py-2 rounded-lg bg-[#F8F0DC] text-[#0B1F3A] border border-[#C89B3C]/40 text-xs font-bold hover:bg-[#f0e2be] flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedCode ? <Check className="w-4 h-4 text-[#059669]" /> : <Copy className="w-4 h-4 text-[#8C6A1D]" />}
+              <span>{copiedCode ? 'تم النسخ' : 'نسخ كود Code.gs'}</span>
+            </button>
+          </div>
         </div>
 
         <pre

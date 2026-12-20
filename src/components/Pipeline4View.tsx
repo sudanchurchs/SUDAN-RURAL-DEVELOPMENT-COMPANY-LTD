@@ -17,6 +17,7 @@ import {
   type PayrollSettings,
   type Pipeline4Output,
   type RawSheetPreview,
+  type TemplateMeta,
 } from '../types/finance';
 import { PrintHeader } from './PrintHeader';
 import { exportPipeline4Excel } from '../utils/excelExport';
@@ -36,6 +37,8 @@ interface Pipeline4ViewProps {
   onUploadFile: (file: File) => Promise<void>;
   rawSheets?: RawSheetPreview[];
   stats?: IngestionStats;
+  payrollTemplateMeta?: TemplateMeta;
+  onGetTemplateBuffer?: () => Promise<ArrayBuffer | null>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -54,6 +57,8 @@ export function Pipeline4View({
   onRemoveCustomColumn,
   onUploadFile,
   stats,
+  payrollTemplateMeta,
+  onGetTemplateBuffer,
   onNotify,
 }: Pipeline4ViewProps) {
   const [branchFilter, setBranchFilter] = useState<string>('all');
@@ -86,8 +91,13 @@ export function Pipeline4View({
     }
     setExportingExcel(true);
     try {
-      await exportPipeline4Excel(p4, settings, yearLabel || 'المعدلة');
-      onNotify(`تم تصدير جدول مرتبات ${yearLabel || 'المعدلة'} وجدول العنصر البشري كملف Excel بالمعادلات الحية.`);
+      const tplBuf = onGetTemplateBuffer ? await onGetTemplateBuffer() : null;
+      await exportPipeline4Excel(p4, settings, yearLabel || 'المعدلة', tplBuf);
+      onNotify(
+        tplBuf
+          ? `تم تصدير جدول مرتبات ${yearLabel || 'المعدلة'} بنفس نموذجك المحفوظ مع كافة الأعمدة الإضافية.`
+          : `تم تصدير جدول مرتبات ${yearLabel || 'المعدلة'} وجدول العنصر البشري كملف Excel بالمعادلات الحية.`
+      );
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
     } finally {
@@ -149,9 +159,14 @@ export function Pipeline4View({
             <p className="text-xs text-slate-600 mt-0.5">
               أي تعديل هنا يُعيد حساب جميع الموظفين، الفروع، جدول العنصر البشري، وموازنة {yearLabel} لحظياً.
             </p>
+            {payrollTemplateMeta && (
+              <div className="mt-1 text-[11px] font-bold text-[#047857]">
+                مرتبط بنموذج المرتبات المحفوظ: «{payrollTemplateMeta.fileName}»
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleFile(e)} className="hidden" />
+            <input ref={fileRef} type="file" accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.xltx,.xltm,.xlt,.csv,.tsv,.txt,.xml,.dif,.slk" onChange={(e) => void handleFile(e)} className="hidden" />
             <button
               type="button"
               onClick={() => fileRef.current?.click()}

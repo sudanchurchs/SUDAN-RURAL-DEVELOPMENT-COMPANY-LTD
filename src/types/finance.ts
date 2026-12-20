@@ -237,6 +237,8 @@ export interface PayrollEmployeeRaw {
   familyAllowance: number;
   extraAllowances: number;
   annualBonus: number;
+  /** Any extra non-numeric columns from the uploaded payroll file (e.g. job title, department, ID, bank account) */
+  extraMeta?: Record<string, string>;
 }
 
 export interface PayrollSettings {
@@ -440,3 +442,64 @@ export const EMPTY_BUDGET_SETTINGS: BudgetGrowthSettings = {
   capexBudget2027: 0,
   linkPayrollToPipeline4: true,
 };
+
+// ============================================================
+// Reference Templates Library (Hub Dashboard)
+// ============================================================
+export type TemplateSlotId =
+  | 'income_source'
+  | 'balance_source'
+  | 'income_return_template'
+  | 'balance_return_template'
+  | 'payroll_template';
+
+export const TEMPLATE_SLOT_INFO: Record<
+  TemplateSlotId,
+  { title: string; roleLabel: string; description: string }
+> = {
+  income_source: {
+    title: 'شكل ملف قائمة الدخل',
+    roleLabel: 'مرجع القراءة والتصنيف',
+    description: 'ارفع شكل ملف قائمة الدخل المعتاد لتعريف النظام على هيكله وبنوده وأي بنود إضافية فيه.',
+  },
+  balance_source: {
+    title: 'شكل ملف المركز المالي / الميزانية',
+    roleLabel: 'مرجع القراءة والتصنيف',
+    description: 'ارفع شكل ملف الميزانية أو المركز المالي لتعريف النظام على هيكله وبنوده الإضافية.',
+  },
+  income_return_template: {
+    title: 'نموذج راجعة قائمة الدخل (بنك السودان)',
+    roleLabel: 'نموذج التصدير الرسمي',
+    description: 'سيتم توليد ملف راجعة الدخل بنفس تصميم وألوان وتنسيق هذا النموذج مع تحديث الأرقام وإضافة أي بنود جديدة.',
+  },
+  balance_return_template: {
+    title: 'نموذج راجعة المركز المالي (بنك السودان)',
+    roleLabel: 'نموذج التصدير الرسمي',
+    description: 'سيتم توليد ملف راجعة المركز المالي بنفس تصميم وألوان وتنسيق هذا النموذج مع تحديث الأرقام وإضافة أي بنود جديدة.',
+  },
+  payroll_template: {
+    title: 'نموذج ملف المرتبات المرجعي',
+    roleLabel: 'مرجع القراءة والتصدير',
+    description: 'سيتم تطبيق الزيادات والحسابات وإرجاع ملف المرتبات بنفس شكل هذا النموذج مع الحفاظ على جميع الأعمدة الإضافية.',
+  },
+};
+
+export interface TemplateMeta {
+  slot: TemplateSlotId;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  uploadedAt: string;
+  sheetNames: string[];
+  rowCount: number;
+  colCount: number;
+  detectedHeaders: string[];
+  detectedLabels: string[];
+  extraItems: string[];
+  isNativeXlsx: boolean;
+  previewSheets: RawSheetPreview[];
+}
+
+export const ALL_SPREADSHEET_ACCEPT =
+  '.xlsx,.xls,.xlsm,.xlsb,.ods,.xltx,.xltm,.xlt,.csv,.tsv,.txt,.xml,.dif,.slk';
+

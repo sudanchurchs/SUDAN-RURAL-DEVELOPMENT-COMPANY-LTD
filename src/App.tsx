@@ -17,6 +17,7 @@ import {
   COMPANY_INFO,
   EMPTY_BUDGET_SETTINGS,
   EMPTY_PAYROLL_SETTINGS,
+  TEMPLATE_SLOT_INFO,
   type ActiveTab,
   type AnalyticalTableReport,
   type AssistantMessage,
@@ -29,6 +30,8 @@ import {
   type PayrollEmployeeRaw,
   type PayrollSettings,
   type RawSheetPreview,
+  type TemplateMeta,
+  type TemplateSlotId,
 } from './types/finance';
 import {
   computePipeline1,
@@ -59,17 +62,23 @@ import {
 } from './utils/pdfExport';
 import {
   clearAllStoredData,
+  deleteTemplateRecord,
   deleteUploadedFile,
+  downloadTemplateFile,
   downloadUploadedFile,
+  getTemplateRecord,
+  listTemplates,
   listUploadedFiles,
   loadWorkspace,
   purgeLegacySampleStorage,
+  saveTemplateRecord,
   saveUploadedFile,
   saveWorkspace,
   type SavedUploadedFileMeta,
   type UploadPipelineId,
   type WorkspaceSnapshot,
 } from './utils/storageEngine';
+import { parseTemplateFile } from './utils/templateEngine';
 import { CompanyLogo } from './components/CompanyLogo';
 import { HubOverviewView } from './components/HubOverviewView';
 import { Pipeline1View } from './components/Pipeline1View';
@@ -124,6 +133,7 @@ export default function App() {
   const [uploadedReports, setUploadedReports] = useState<AnalyticalTableReport[]>([]);
   const [customReports, setCustomReports] = useState<AnalyticalTableReport[]>([]);
   const [uploadedFiles, setUploadedFiles] = useState<SavedUploadedFileMeta[]>([]);
+  const [templates, setTemplates] = useState<TemplateMeta[]>([]);
 
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [assistantLoading, setAssistantLoading] = useState(false);
@@ -190,9 +200,10 @@ export default function App() {
     let active = true;
     (async () => {
       purgeLegacySampleStorage();
-      const [snapshot, filesMeta] = await Promise.all([
+      const [snapshot, filesMeta, savedTemplates] = await Promise.all([
         loadWorkspace(),
         listUploadedFiles(),
+        listTemplates(),
       ]);
       if (!active) return;
       if (snapshot) {
@@ -215,6 +226,7 @@ export default function App() {
         setMessages(snapshot.messages);
       }
       setUploadedFiles(filesMeta);
+      setTemplates(savedTemplates);
       setHydrated(true);
     })();
     return () => {
@@ -374,16 +386,47 @@ export default function App() {
       const rawBuffer = await file.arrayBuffer();
       const res = await ingestPayrollFile(file);
       const nextRaw = { sheets: res.rawSheets, stats: res.stats };
+      // Merge any newly discovered extra numeric columns without duplicating existing labels
+      const existingLabels = new Set(
+        payrollSettings.customColumns.map((c) => c.label.trim().toLowerCase())
+      );
+      const newDiscovered = res.discoveredColumns.filter(
+        (dc) => !existingLabels.has(dc.label.trim().toLowerCase())
+      );
+      const mergedSettings: PayrollSettings =
+        newDiscovered.length > 0
+          ? {
+              ...payrollSettings,
+              customColumns: [...payrollSettings.customColumns, ...newDiscovered],
+            }
+          : payrollSettings;
       setEmployees(res.employees);
+      setPayrollSettings(mergedSettings);
       setP4Raw(nextRaw);
       const [fileSaved, wsSaved] = await Promise.all([
-        archiveUploadedFile(file, rawBuffer, 'pipeline4', res.stats, `${res.employees.length} موظف`),
-        saveWorkspace(buildSnapshot({ employees: res.employees, p4Raw: nextRaw })),
+        archiveUploadedFile(
+          file,
+          rawBuffer,
+          'pipeline4',
+          res.stats,
+          `${res.employees.length} موظف${newDiscovered.length > 0 ? ` · +${newDiscovered.length} عمود إضافي` : ''}`
+        ),
+        saveWorkspace(
+          buildSnapshot({
+            employees: res.employees,
+            payrollSettings: mergedSettings,
+            p4Raw: nextRaw,
+          })
+        ),
       ]);
+      const extraMsg =
+        newDiscovered.length > 0
+          ? ` وتمت إضافة ${newDiscovered.length} عموداً إضافياً تلقائياً.`
+          : '';
       if (fileSaved && wsSaved) {
-        notify(`تم استيراد وحفظ «${file.name}» (${res.employees.length} موظف) وإعادة الحساب.`);
+        notify(`تم استيراد وحفظ «${file.name}» (${res.employees.length} موظف)${extraMsg}`);
       } else {
-        notify(`تم استيراد جداول المرتبات (${res.employees.length} موظف).`);
+        notify(`تم استيراد جداول المرتبات (${res.employees.length} موظف)${extraMsg}`);
       }
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'تعذر قراءة ملف المرتبات.', true);
@@ -465,11 +508,77 @@ export default function App() {
     setUploadedReports([]);
     setCustomReports([]);
     setUploadedFiles([]);
+    setTemplates([]);
     setMessages([]);
     window.setTimeout(() => {
       isClearingRef.current = false;
     }, 200);
-    notify('تم مسح جميع الملفات والبيانات والنتائج المحفوظة بالكامل — النظام الآن فارغ تماماً.');
+    notify('تم مسح جميع الملفات والبيانات والنماذج المحفوظة بالكامل — النظام الآن فارغ تماماً.');
+  };
+
+  // Reference template library handlers (stored permanently in IndexedDB)
+  const handleUploadTemplate = async (slot: TemplateSlotId, file: File) => {
+    try {
+      const record = await parseTemplateFile(file, slot);
+      const ok = await saveTemplateRecord(record);
+      if (!ok) {
+        notify('تعذر حفظ النموذج في التخزين المحلي للمتصفح.', true);
+        return;
+      }
+      const refreshed = await listTemplates();
+      setTemplates(refreshed);
+      const extraNote =
+        record.extraItems.length > 0
+          ? ` وتم اكتشاف ${record.extraItems.length} بند/عمود إضافي سيُحفظ تلقائياً.`
+          : '';
+      if (gasConfig.webAppUrl) {
+        try {
+          await callGasProxy(gasConfig.webAppUrl, 'POST', 'saveTemplate', {
+            template: {
+              slot: record.slot,
+              fileName: record.fileName,
+              sheetNames: record.sheetNames,
+              rowCount: record.rowCount,
+              colCount: record.colCount,
+              extraItems: record.extraItems,
+              uploadedAt: record.uploadedAt,
+            },
+          });
+        } catch {
+          // Non-blocking: template is already saved in site files & IndexedDB
+        }
+      }
+      notify(`تم حفظ «${TEMPLATE_SLOT_INFO[slot].title}» في ملفات النظام من «${file.name}»${extraNote}`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'تعذر قراءة ملف النموذج.', true);
+    }
+  };
+
+  const handleDownloadTemplate = async (slot: TemplateSlotId) => {
+    try {
+      const ok = await downloadTemplateFile(slot);
+      if (ok) notify('تم تنزيل ملف النموذج المحفوظ.');
+      else notify('تعذر العثور على النموذج.', true);
+    } catch {
+      notify('تعذر تنزيل النموذج.', true);
+    }
+  };
+
+  const handleDeleteTemplate = async (slot: TemplateSlotId) => {
+    try {
+      const ok = await deleteTemplateRecord(slot);
+      if (ok) {
+        setTemplates(await listTemplates());
+        notify(`تم حذف «${TEMPLATE_SLOT_INFO[slot].title}».`);
+      }
+    } catch {
+      notify('تعذر حذف النموذج.', true);
+    }
+  };
+
+  const getTemplateBuffer = async (slot: TemplateSlotId): Promise<ArrayBuffer | null> => {
+    const rec = await getTemplateRecord(slot);
+    return rec ? rec.data : null;
   };
 
   const handleSyncProfitToBalance = () => {
@@ -633,39 +742,60 @@ export default function App() {
     if (!gasConfig.webAppUrl) return;
     setIsSyncingGas(true);
     try {
-      const docPayload = {
-        id: `sync-${Date.now()}`,
-        category: 'budget',
-        fileName: `ملخص_المسارات_${periodLabel}`,
+      const extraItems = Array.from(
+        new Set([
+          ...payrollSettings.customColumns.map((c) => c.label),
+          ...templates.flatMap((t) => t.extraItems),
+        ])
+      );
+      const workspacePayload = {
         periodLabel,
-        rowCount: p4.humanCapitalTable.length + p3.checks.length,
-        uploadedAt: new Date().toLocaleDateString('ar-SD'),
-        sheets: [
-          {
-            name: 'ملخص_المسارات',
-            headers: ['المؤشر', 'القيمة', 'الملاحظة'],
-            rows: [
-              ['إجمالي الإيرادات الشهرية', p1.totalRevenues, periodLabel],
-              ['صافي الربح الشهري', p1.netProfit, p1.isReconciled ? 'مطابق' : 'غير مطابق'],
-              ['إجمالي الأصول', p2.totalAssets, p2.isBalanced ? 'متوازن' : 'غير متوازن'],
-              ['إجمالي المرتبات الشهرية', p4.grandTotals.monthlyTotal, `نسبة ${payrollSettings.ratePercent}%`],
-              ['التكلفة السنوية للعنصر البشري', p4.grandTotals.comprehensiveAnnualCost, targetYear],
-              ['صافي الربح التقديري للموازنة', p5.netProfit2027, targetYear],
-            ],
-          },
+        targetYear,
+        summaryRows: [
+          { label: 'إجمالي الإيرادات الشهرية', value: p1.totalRevenues, note: periodLabel || 'فارغ' },
+          { label: 'صافي الربح الشهري', value: p1.netProfit, note: p1.isReconciled ? 'مطابق' : 'غير مطابق' },
+          { label: 'إجمالي الأصول', value: p2.totalAssets, note: p2.isBalanced ? 'متوازن' : 'غير متوازن' },
+          { label: 'إجمالي المرتبات الشهرية', value: p4.grandTotals.monthlyTotal, note: `نسبة ${payrollSettings.ratePercent}%` },
+          { label: 'التكلفة السنوية للعنصر البشري', value: p4.grandTotals.comprehensiveAnnualCost, note: targetYear || '' },
+          { label: 'صافي الربح التقديري للموازنة', value: p5.netProfit2027, note: targetYear || '' },
+          { label: 'النماذج المرجعية المحفوظة', value: templates.length, note: `${extraItems.length} بند/عمود إضافي` },
         ],
+        reconciliationChecks: p3.checks.map((c) => ({
+          title: c.name,
+          lhs: c.sourceValue,
+          rhs: c.targetValue,
+          diff: c.diff,
+          passed: c.isMatched,
+        })),
+        humanCapital: p4.humanCapitalTable.map((h) => ({
+          branch: h.branch,
+          count: h.employeeCount,
+          monthlyTotal: h.monthlyPayroll,
+          annualTotal: h.annualPayroll,
+          comprehensiveAnnualCost: h.comprehensiveAnnualCost,
+        })),
+        templates: templates.map((t) => ({
+          slot: t.slot,
+          fileName: t.fileName,
+          sheetNames: t.sheetNames,
+          rowCount: t.rowCount,
+          colCount: t.colCount,
+          extraItems: t.extraItems,
+          uploadedAt: t.uploadedAt,
+        })),
+        extraItems,
       };
-      const data = await callGasProxy(gasConfig.webAppUrl, 'POST', 'saveDocument', {
-        document: docPayload,
+      const data = await callGasProxy(gasConfig.webAppUrl, 'POST', 'syncWorkspace', {
+        workspace: workspacePayload,
       });
       setGasConfig((prev) => ({
         ...prev,
         lastSyncedAt: new Date().toLocaleString('ar-SD'),
         connectedSheetUrl: typeof data.sheetUrl === 'string' ? data.sheetUrl : prev.connectedSheetUrl,
       }));
-      notify('تم ترحيل ملخص المسارات الخمسة إلى Google Sheet بنجاح.');
+      notify('تم ترحيل ملخص المسارات الخمسة والنماذج المرجعية والبنود الإضافية إلى Google Sheet بنجاح.');
     } catch (err: unknown) {
-      notify(err instanceof Error ? err.message : 'فشل الترحيل إلى Google Sheet.', true);
+      notify(err instanceof Error ? err.message : 'فشل الترحيل إلى Google Sheet. تأكد من تحديث كود Code.gs إلى الإصدار v2.0.', true);
     } finally {
       setIsSyncingGas(false);
     }
@@ -1178,6 +1308,10 @@ export default function App() {
               targetYear={targetYear}
               uploadedFiles={uploadedFiles}
               uploadedReportsCount={uploadedReports.length + customReports.length}
+              templates={templates}
+              onUploadTemplate={handleUploadTemplate}
+              onDownloadTemplate={handleDownloadTemplate}
+              onDeleteTemplate={handleDeleteTemplate}
               onDownloadSavedFile={(id) => void handleDownloadSavedFile(id)}
               onDeleteSavedFile={(id) => void handleDeleteSavedFile(id)}
               onNavigate={setActiveTab}
@@ -1197,6 +1331,8 @@ export default function App() {
               onUploadFile={handleUploadP1}
               rawSheets={p1Raw?.sheets}
               stats={p1Raw?.stats}
+              returnTemplateMeta={templates.find((t) => t.slot === 'income_return_template')}
+              onGetTemplateBuffer={() => getTemplateBuffer('income_return_template')}
               onNotify={notify}
             />
           )}
@@ -1214,6 +1350,8 @@ export default function App() {
               onUploadFile={handleUploadP2}
               rawSheets={p2Raw?.sheets}
               stats={p2Raw?.stats}
+              returnTemplateMeta={templates.find((t) => t.slot === 'balance_return_template')}
+              onGetTemplateBuffer={() => getTemplateBuffer('balance_return_template')}
               onNotify={notify}
             />
           )}
@@ -1256,6 +1394,8 @@ export default function App() {
               onUploadFile={handleUploadP4}
               rawSheets={p4Raw?.sheets}
               stats={p4Raw?.stats}
+              payrollTemplateMeta={templates.find((t) => t.slot === 'payroll_template')}
+              onGetTemplateBuffer={() => getTemplateBuffer('payroll_template')}
               onNotify={notify}
             />
           )}

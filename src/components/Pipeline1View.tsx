@@ -19,6 +19,7 @@ import {
   type IngestionStats,
   type Pipeline1Output,
   type RawSheetPreview,
+  type TemplateMeta,
 } from '../types/finance';
 import { PrintHeader } from './PrintHeader';
 import { SideBySideComparison } from './SideBySideComparison';
@@ -35,6 +36,8 @@ interface Pipeline1ViewProps {
   onUploadFile: (file: File) => Promise<void>;
   rawSheets?: RawSheetPreview[];
   stats?: IngestionStats;
+  returnTemplateMeta?: TemplateMeta;
+  onGetTemplateBuffer?: () => Promise<ArrayBuffer | null>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -50,6 +53,8 @@ export function Pipeline1View({
   onUploadFile,
   rawSheets,
   stats,
+  returnTemplateMeta,
+  onGetTemplateBuffer,
   onNotify,
 }: Pipeline1ViewProps) {
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
@@ -72,8 +77,13 @@ export function Pipeline1View({
     }
     setExportingExcel(true);
     try {
-      await exportPipeline1Excel(p1, periodLabel || 'الفترة الحالية');
-      onNotify('تم تصدير راجعة قائمة الدخل كملف Excel بالمعادلات الحية بنجاح.');
+      const tplBuf = onGetTemplateBuffer ? await onGetTemplateBuffer() : null;
+      await exportPipeline1Excel(p1, periodLabel || 'الفترة الحالية', tplBuf);
+      onNotify(
+        tplBuf
+          ? 'تم تصدير راجعة قائمة الدخل بنفس نموذجك المحفوظ وإدراج كافة البنود الإضافية.'
+          : 'تم تصدير راجعة قائمة الدخل كملف Excel بالمعادلات الحية بنجاح.'
+      );
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
     } finally {
@@ -337,6 +347,11 @@ export function Pipeline1View({
           <p className="text-xs text-slate-600 mt-0.5">
             عدّل أي خلية أو ارفع ملف Excel/CSV جديد ليُعاد احتساب الراجعة والتحليل الرأسي والتغير الشهري لحظياً.
           </p>
+          {returnTemplateMeta && (
+            <div className="mt-1 text-[11px] font-bold text-[#047857]">
+              مرتبط بنموذج التصدير المحفوظ: «{returnTemplateMeta.fileName}»
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -348,7 +363,7 @@ export function Pipeline1View({
             aria-label="الشهر والسنة"
             className="w-32 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
           />
-          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleFile(e)} className="hidden" />
+          <input ref={fileRef} type="file" accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.xltx,.xltm,.xlt,.csv,.tsv,.txt,.xml,.dif,.slk" onChange={(e) => void handleFile(e)} className="hidden" />
           <button
             type="button"
             onClick={() => fileRef.current?.click()}

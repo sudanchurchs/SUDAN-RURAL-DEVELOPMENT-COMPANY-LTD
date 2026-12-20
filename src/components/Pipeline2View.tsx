@@ -19,6 +19,7 @@ import {
   type IngestionStats,
   type Pipeline2Output,
   type RawSheetPreview,
+  type TemplateMeta,
 } from '../types/finance';
 import { PrintHeader } from './PrintHeader';
 import { SideBySideComparison } from './SideBySideComparison';
@@ -35,6 +36,8 @@ interface Pipeline2ViewProps {
   onUploadFile: (file: File) => Promise<void>;
   rawSheets?: RawSheetPreview[];
   stats?: IngestionStats;
+  returnTemplateMeta?: TemplateMeta;
+  onGetTemplateBuffer?: () => Promise<ArrayBuffer | null>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -51,6 +54,8 @@ export function Pipeline2View({
   onUploadFile,
   rawSheets,
   stats,
+  returnTemplateMeta,
+  onGetTemplateBuffer,
   onNotify,
 }: Pipeline2ViewProps) {
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
@@ -73,8 +78,13 @@ export function Pipeline2View({
     }
     setExportingExcel(true);
     try {
-      await exportPipeline2Excel(p2, periodLabel || 'الفترة الحالية');
-      onNotify('تم تصدير راجعة المركز المالي كملف Excel بالمعادلات الحية بنجاح.');
+      const tplBuf = onGetTemplateBuffer ? await onGetTemplateBuffer() : null;
+      await exportPipeline2Excel(p2, periodLabel || 'الفترة الحالية', tplBuf);
+      onNotify(
+        tplBuf
+          ? 'تم تصدير راجعة المركز المالي بنفس نموذجك المحفوظ وإدراج كافة البنود الإضافية.'
+          : 'تم تصدير راجعة المركز المالي كملف Excel بالمعادلات الحية بنجاح.'
+      );
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
     } finally {
@@ -382,6 +392,11 @@ export function Pipeline2View({
           <p className="text-xs text-slate-600 mt-0.5">
             ارفع ملف الميزانية أو المركز المالي (Excel/CSV) ليتم تصنيفه تلقائياً بنفس تصميم راجعة بنك السودان مع التحليل الرأسي والتصدير.
           </p>
+          {returnTemplateMeta && (
+            <div className="mt-1 text-[11px] font-bold text-[#047857]">
+              مرتبط بنموذج التصدير المحفوظ: «{returnTemplateMeta.fileName}»
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <input
@@ -395,7 +410,7 @@ export function Pipeline2View({
           <input
             ref={fileRef}
             type="file"
-            accept=".xlsx,.xls,.csv"
+            accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.xltx,.xltm,.xlt,.csv,.tsv,.txt,.xml,.dif,.slk"
             onChange={(e) => void handleFile(e)}
             className="hidden"
           />

@@ -31,8 +31,11 @@ import {
   type Pipeline3Output,
   type Pipeline4Output,
   type Pipeline5Output,
+  type TemplateMeta,
+  type TemplateSlotId,
 } from '../types/finance';
 import type { SavedUploadedFileMeta, UploadPipelineId } from '../utils/storageEngine';
+import { TemplateLibraryPanel } from './TemplateLibraryPanel';
 
 interface HubOverviewViewProps {
   p1: Pipeline1Output;
@@ -44,6 +47,10 @@ interface HubOverviewViewProps {
   targetYear: string;
   uploadedFiles: SavedUploadedFileMeta[];
   uploadedReportsCount: number;
+  templates: TemplateMeta[];
+  onUploadTemplate: (slot: TemplateSlotId, file: File) => Promise<void>;
+  onDownloadTemplate: (slot: TemplateSlotId) => Promise<void>;
+  onDeleteTemplate: (slot: TemplateSlotId) => Promise<void>;
   onDownloadSavedFile: (id: string) => void;
   onDeleteSavedFile: (id: string) => void;
   onNavigate: (tab: ActiveTab) => void;
@@ -75,6 +82,10 @@ export function HubOverviewView({
   targetYear,
   uploadedFiles,
   uploadedReportsCount,
+  templates,
+  onUploadTemplate,
+  onDownloadTemplate,
+  onDeleteTemplate,
   onDownloadSavedFile,
   onDeleteSavedFile,
   onNavigate,
@@ -368,6 +379,14 @@ export function HubOverviewView({
           })}
         </div>
       </div>
+
+      {/* Reference Templates Library (Income, Balance, Central Bank Returns, Payroll) */}
+      <TemplateLibraryPanel
+        templates={templates}
+        onUploadTemplate={onUploadTemplate}
+        onDownloadTemplate={onDownloadTemplate}
+        onDeleteTemplate={onDeleteTemplate}
+      />
 
       {/* Saved Uploaded Files Archive */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">

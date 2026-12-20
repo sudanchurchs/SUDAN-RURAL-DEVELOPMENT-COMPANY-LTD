@@ -1,8 +1,10 @@
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import type {
   AnalyticalTableReport,
   BalanceCategory,
   BalanceSheetLine,
+  CustomPayrollColumn,
   IncomeCategory,
   IncomeStatementLine,
   IngestionStats,
@@ -28,7 +30,7 @@ function cellToPrimitive(val: ExcelJS.CellValue): string | number {
   return String(val).trim();
 }
 
-function splitCsvLine(line: string): string[] {
+function splitDelimitedLine(line: string, delimiter: string): string[] {
   const out: string[] = [];
   let cur = '';
   let inQuotes = false;
@@ -41,7 +43,7 @@ function splitCsvLine(line: string): string[] {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === ',' && !inQuotes) {
+    } else if (ch === delimiter && !inQuotes) {
       out.push(cur.trim());
       cur = '';
     } else {
@@ -52,86 +54,190 @@ function splitCsvLine(line: string): string[] {
   return out;
 }
 
+function detectDelimiter(sampleLines: string[]): string {
+  const candidates = ['\t', ';', ','];
+  let best = ',';
+  let bestScore = -1;
+  for (const delim of candidates) {
+    const counts = sampleLines.map((l) => splitDelimitedLine(l, delim).length);
+    const maxCount = Math.max(...counts, 1);
+    const avgCount = counts.reduce((a, b) => a + b, 0) / Math.max(counts.length, 1);
+    const score = maxCount > 1 ? avgCount : 0;
+    if (score > bestScore) {
+      bestScore = score;
+      best = delim;
+    }
+  }
+  return best;
+}
+
+function normalizeAnyCell(val: unknown): string | number {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') return Number.isFinite(val) ? val : '';
+  if (typeof val === 'boolean') return val ? 'نعم' : 'لا';
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? '' : val.toISOString().slice(0, 10);
+  return String(val).trim();
+}
+
+async function decodeTextFileSmart(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const utf8 = new TextDecoder('utf-8').decode(buf).replace(/^\uFEFF/, '');
+  // If Excel saved plain CSV in Windows-1256 (Arabic ANSI), UTF-8 produces replacement chars
+  if (utf8.includes('\uFFFD')) {
+    try {
+      return new TextDecoder('windows-1256').decode(buf).replace(/^\uFEFF/, '');
+    } catch {
+      return utf8;
+    }
+  }
+  return utf8;
+}
+
+interface RawSheetMatrix {
+  sheetName: string;
+  rows: (string | number)[][];
+}
+
+async function loadWorkbookSheetsAsMatrix(file: File): Promise<{
+  sheets: RawSheetMatrix[];
+  ignoredBlankRows: number;
+}> {
+  const lower = file.name.trim().toLowerCase();
+  if (lower.endsWith('.pdf') || lower.endsWith('.xps')) {
+    throw new Error(
+      'ملفات PDF/XPS غير مخصصة للرفع والتحليل الجدولي. يرجى رفع ملف Excel (.xlsx / .xls / .xlsm / .xlsb / .ods) أو ملف CSV/TXT.'
+    );
+  }
+
+  let ignoredBlankRows = 0;
+
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+    const text = await decodeTextFileSmart(file);
+    const allLines = text.split(/\r?\n/);
+    const sample = allLines.filter((l) => l.trim() !== '').slice(0, 10);
+    const delim = lower.endsWith('.tsv') ? '\t' : detectDelimiter(sample);
+    const rows: (string | number)[][] = [];
+    for (const line of allLines) {
+      if (!line.trim()) {
+        ignoredBlankRows++;
+        rows.push([]);
+        continue;
+      }
+      const cols = splitDelimitedLine(line, delim);
+      if (cols.every((c) => !c)) {
+        ignoredBlankRows++;
+        rows.push([]);
+        continue;
+      }
+      rows.push(cols);
+    }
+    return {
+      sheets: [{ sheetName: 'البيانات', rows }],
+      ignoredBlankRows,
+    };
+  }
+
+  const buf = await file.arrayBuffer();
+  const tryExcelJsFirst = lower.endsWith('.xlsx') || lower.endsWith('.xlsm');
+
+  if (tryExcelJsFirst) {
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+      const sheets: RawSheetMatrix[] = [];
+      for (const ws of wb.worksheets) {
+        if (ws.rowCount === 0) continue;
+        const rows: (string | number)[][] = [];
+        for (let r = 1; r <= ws.rowCount; r++) {
+          const row = ws.getRow(r);
+          const colCount = Math.max(ws.columnCount, row.cellCount, 1);
+          const vals: (string | number)[] = [];
+          let hasData = false;
+          for (let c = 1; c <= colCount; c++) {
+            const v = cellToPrimitive(row.getCell(c).value);
+            if (v !== '') hasData = true;
+            vals.push(v);
+          }
+          if (!hasData) {
+            ignoredBlankRows++;
+            rows.push([]);
+          } else {
+            rows.push(vals);
+          }
+        }
+        if (rows.some((r) => r.length > 0)) {
+          sheets.push({
+            sheetName: ws.name || `ورقة ${sheets.length + 1}`,
+            rows,
+          });
+        }
+      }
+      if (sheets.length > 0) {
+        return { sheets, ignoredBlankRows };
+      }
+    } catch {
+      // Fall through to universal SheetJS parser (handles Strict Open XML, charts/comments quirks, etc.)
+      ignoredBlankRows = 0;
+    }
+  }
+
+  try {
+    const wb = XLSX.read(new Uint8Array(buf), {
+      type: 'array',
+      cellDates: true,
+      dense: false,
+    });
+    const sheets: RawSheetMatrix[] = [];
+    for (const name of wb.SheetNames) {
+      const ws = wb.Sheets[name];
+      if (!ws) continue;
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+        header: 1,
+        defval: '',
+        raw: true,
+        blankrows: true,
+      });
+      if (!Array.isArray(matrix) || matrix.length === 0) continue;
+      const rows: (string | number)[][] = [];
+      for (const rawRow of matrix) {
+        if (!Array.isArray(rawRow)) continue;
+        const vals = rawRow.map(normalizeAnyCell);
+        if (vals.every((c) => c === '')) {
+          ignoredBlankRows++;
+          rows.push([]);
+        } else {
+          rows.push(vals);
+        }
+      }
+      if (rows.some((r) => r.length > 0)) {
+        sheets.push({
+          sheetName: name || `ورقة ${sheets.length + 1}`,
+          rows,
+        });
+      }
+    }
+    return { sheets, ignoredBlankRows };
+  } catch {
+    throw new Error(
+      `تعذر قراءة الملف «${file.name}». تأكد أنه ملف جدول بيانات غير محمي بكلمة مرور بصيغة .xlsx أو .xls أو .xlsm أو .xlsb أو .ods أو .csv.`
+    );
+  }
+}
+
 export async function readSpreadsheetAllSheets(file: File): Promise<{
   sheets: RawSheetPreview[];
   ignoredBlankRows: number;
   ignoredDuplicateHeaders: number;
 }> {
-  const lower = file.name.toLowerCase();
-  let ignoredBlankRows = 0;
+  const { sheets: rawSheets, ignoredBlankRows } = await loadWorkbookSheetsAsMatrix(file);
   let ignoredDuplicateHeaders = 0;
-
-  if (lower.endsWith('.csv')) {
-    const text = (await file.text()).replace(/^\uFEFF/, '');
-    const allLines = text.split(/\r?\n/);
-    const nonEmpty: string[][] = [];
-    for (const line of allLines) {
-      if (!line.trim()) {
-        ignoredBlankRows++;
-        continue;
-      }
-      const cols = splitCsvLine(line);
-      if (cols.every((c) => !c)) {
-        ignoredBlankRows++;
-        continue;
-      }
-      nonEmpty.push(cols);
-    }
-    if (nonEmpty.length === 0) return { sheets: [], ignoredBlankRows, ignoredDuplicateHeaders };
-
-    const headers = nonEmpty[0].map((h, i) => h || `عمود ${i + 1}`);
-    const headerSig = headers.join('|');
-    const bodyRows: (string | number)[][] = [];
-    for (let i = 1; i < nonEmpty.length; i++) {
-      const row = nonEmpty[i];
-      if (row.join('|') === headerSig) {
-        ignoredDuplicateHeaders++;
-        continue;
-      }
-      const padded: (string | number)[] = [...row];
-      while (padded.length < headers.length) padded.push('');
-      bodyRows.push(padded.slice(0, headers.length));
-    }
-    return {
-      sheets: [{ sheetName: 'البيانات', headers, rows: bodyRows }],
-      ignoredBlankRows,
-      ignoredDuplicateHeaders,
-    };
-  }
-
-  if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
-    throw new Error(
-      'تنسيق Excel القديم (.xls) غير مدعوم مباشرة في المتصفح. يرجى فتح الملف في Excel وحفظه بصيغة .xlsx أو .csv ثم إعادة رفعه.'
-    );
-  }
-
-  const buf = await file.arrayBuffer();
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf);
-
   const sheets: RawSheetPreview[] = [];
-  for (const ws of wb.worksheets) {
-    if (ws.rowCount === 0) continue;
-    const rawRows: (string | number)[][] = [];
-    let maxCols = 0;
-    for (let r = 1; r <= ws.rowCount; r++) {
-      const row = ws.getRow(r);
-      const colCount = Math.max(ws.columnCount, row.cellCount, 1);
-      const vals: (string | number)[] = [];
-      let hasData = false;
-      for (let c = 1; c <= colCount; c++) {
-        const v = cellToPrimitive(row.getCell(c).value);
-        if (v !== '') hasData = true;
-        vals.push(v);
-      }
-      if (!hasData) {
-        ignoredBlankRows++;
-        continue;
-      }
-      maxCols = Math.max(maxCols, vals.length);
-      rawRows.push(vals);
-    }
+
+  for (const rs of rawSheets) {
+    const rawRows = rs.rows.filter((r) => r.length > 0);
     if (rawRows.length === 0) continue;
+
+    const maxCols = rawRows.reduce((m, r) => Math.max(m, r.length), 1);
 
     // Pick first row with >=2 non-empty cells as header row
     let headerIdx = rawRows.findIndex((r) => r.filter((c) => String(c).trim() !== '').length >= 2);
@@ -156,7 +262,7 @@ export async function readSpreadsheetAllSheets(file: File): Promise<{
     }
 
     sheets.push({
-      sheetName: ws.name || `ورقة ${sheets.length + 1}`,
+      sheetName: rs.sheetName,
       headers,
       rows: bodyRows,
     });
@@ -473,6 +579,7 @@ export async function ingestBalanceSheetFile(file: File): Promise<{
 
 export async function ingestPayrollFile(file: File): Promise<{
   employees: PayrollEmployeeRaw[];
+  discoveredColumns: CustomPayrollColumn[];
   rawSheets: RawSheetPreview[];
   stats: IngestionStats;
 }> {
@@ -485,6 +592,7 @@ export async function ingestPayrollFile(file: File): Promise<{
   let cleanedNumericCells = 0;
   let rawRowCount = 0;
   const employees: PayrollEmployeeRaw[] = [];
+  const discoveredMap = new Map<string, CustomPayrollColumn>();
 
   const findCol = (headers: string[], regex: RegExp) =>
     headers.findIndex((h) => regex.test(h.toLowerCase()));
@@ -507,6 +615,63 @@ export async function ingestPayrollFile(file: File): Promise<{
     const extraCol = findCol(h, /إضاف|اضاف|أخرى|extra/);
     const bonusCol = findCol(h, /مكاف|منح|bonus/);
 
+    const matchedCols = new Set(
+      [
+        branchCol,
+        nameCol,
+        gradeCol,
+        basicCol,
+        hospCol,
+        housCol,
+        profCol,
+        mileCol,
+        colCol,
+        expCol,
+        childCol,
+        famCol,
+        extraCol,
+        bonusCol,
+      ].filter((idx) => idx >= 0)
+    );
+
+    // Preserve EVERY unrecognized column (both extra numeric allowances/deductions AND extra text metadata)
+    const extraNumericCols: { idx: number; label: string }[] = [];
+    const extraTextCols: { idx: number; label: string }[] = [];
+    h.forEach((rawLabel, idx) => {
+      if (matchedCols.has(idx)) return;
+      const lbl = String(rawLabel ?? '').trim();
+      if (!lbl || /^عمود\s*\d+$/.test(lbl)) return;
+      // Skip pure sequence / pre-calculated summary total columns
+      if (/^(م|#|رقم|تسلسل|no\.?|id)$/i.test(lbl)) {
+        extraTextCols.push({ idx, label: lbl });
+        return;
+      }
+      if (/^(جملة|إجمالي|اجمالي|المجموع|الإجمالي|بدل\s*اللبس|التكلفة\s*الشاملة|total|annual|monthly)/i.test(lbl)) {
+        return;
+      }
+      let numHits = 0;
+      let nonEmpty = 0;
+      for (const r of sh.rows.slice(0, 25)) {
+        const raw = String(r[idx] ?? '').trim();
+        if (!raw) continue;
+        nonEmpty++;
+        if (/[0-9٠-٩]/.test(raw) && !/[^\d٠-٩.,\s()\-+ج.س$SDG]/i.test(raw)) numHits++;
+      }
+      if (nonEmpty > 0 && numHits / nonEmpty >= 0.6) {
+        extraNumericCols.push({ idx, label: lbl });
+        if (!discoveredMap.has(lbl)) {
+          discoveredMap.set(lbl, {
+            id: `auto-col-${discoveredMap.size + 1}-${lbl.replace(/\s+/g, '_').slice(0, 20)}`,
+            label: lbl,
+            formula: 'uploaded',
+            includeInMonthly: true,
+          });
+        }
+      } else {
+        extraTextCols.push({ idx, label: lbl });
+      }
+    });
+
     const readNum = (row: (string | number)[], col: number): number => {
       if (col < 0) return 0;
       const p = cleanNumericCell(row[col]);
@@ -525,6 +690,17 @@ export async function ingestPayrollFile(file: File): Promise<{
           : sh.sheetName || 'المركز الرئيسي';
       const grade = gradeCol >= 0 ? String(row[gradeCol] ?? '').trim() : '';
 
+      const extraMeta: Record<string, string> = {};
+      for (const tc of extraTextCols) {
+        const val = String(row[tc.idx] ?? '').trim();
+        if (val) extraMeta[tc.label] = val;
+      }
+      for (const nc of extraNumericCols) {
+        const parsed = cleanNumericCell(row[nc.idx]);
+        if (parsed.wasCleaned) cleanedNumericCells++;
+        extraMeta[nc.label] = String(parsed.num);
+      }
+
       employees.push({
         id: `emp-up-${sh.sheetName}-${rIdx}-${Date.now()}`,
         branch,
@@ -541,12 +717,14 @@ export async function ingestPayrollFile(file: File): Promise<{
         familyAllowance: readNum(row, famCol),
         extraAllowances: readNum(row, extraCol),
         annualBonus: readNum(row, bonusCol),
+        ...(Object.keys(extraMeta).length > 0 ? { extraMeta } : {}),
       });
     });
   }
 
   return {
     employees,
+    discoveredColumns: Array.from(discoveredMap.values()),
     rawSheets: sheets,
     stats: {
       fileName: file.name,
@@ -572,9 +750,7 @@ async function readWorkbookTableBlocks(file: File): Promise<{
   ignoredBlankRows: number;
   ignoredDuplicateHeaders: number;
 }> {
-  const lower = file.name.toLowerCase();
   const blocks: RawSheetPreview[] = [];
-  let ignoredBlankRows = 0;
   let ignoredDuplicateHeaders = 0;
 
   const finalizeBlock = (title: string, rawLines: (string | number)[][]) => {
@@ -618,62 +794,21 @@ async function readWorkbookTableBlocks(file: File): Promise<{
     });
   };
 
-  if (lower.endsWith('.csv')) {
-    const text = (await file.text()).replace(/^\uFEFF/, '');
-    const lines = text.split(/\r?\n/);
-    let current: (string | number)[][] = [];
-    let part = 1;
-    for (const line of lines) {
-      const cols = line.trim() ? splitCsvLine(line) : [];
-      if (cols.length === 0 || cols.every((c) => !c)) {
-        ignoredBlankRows++;
-        if (current.length >= 2) {
-          finalizeBlock(part === 1 ? 'الجدول الرئيسي' : `جدول ${part}`, current);
-          part++;
-        }
-        current = [];
-        continue;
-      }
-      current.push(cols);
-    }
-    if (current.length >= 2) {
-      finalizeBlock(part === 1 ? 'الجدول الرئيسي' : `جدول ${part}`, current);
-    }
-    return { blocks, ignoredBlankRows, ignoredDuplicateHeaders };
-  }
+  const { sheets: rawSheets, ignoredBlankRows } = await loadWorkbookSheetsAsMatrix(file);
+  const isDelimitedText = /\.(csv|tsv|txt)$/i.test(file.name.trim());
 
-  if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
-    throw new Error(
-      'تنسيق Excel القديم (.xls) غير مدعوم مباشرة في المتصفح. يرجى فتح الملف في Excel وحفظه بصيغة .xlsx أو .csv ثم إعادة رفعه.'
-    );
-  }
-
-  const buf = await file.arrayBuffer();
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf);
-
-  for (const ws of wb.worksheets) {
-    if (ws.rowCount === 0) continue;
-    const sheetTitle = ws.name || 'ورقة عمل';
+  for (const rs of rawSheets) {
+    const sheetTitle = rs.sheetName || 'ورقة عمل';
     const subBlocks: (string | number)[][][] = [];
     let current: (string | number)[][] = [];
     let blankStreak = 0;
 
-    for (let r = 1; r <= ws.rowCount; r++) {
-      const row = ws.getRow(r);
-      const colCount = Math.max(ws.columnCount, row.cellCount, 1);
-      const vals: (string | number)[] = [];
-      let hasData = false;
-      for (let c = 1; c <= colCount; c++) {
-        const v = cellToPrimitive(row.getCell(c).value);
-        if (v !== '') hasData = true;
-        vals.push(v);
-      }
-      if (!hasData) {
-        ignoredBlankRows++;
+    for (const vals of rs.rows) {
+      if (vals.length === 0) {
         blankStreak++;
-        // Treat >=2 consecutive empty rows as a separate table boundary inside the sheet
-        if (blankStreak >= 2 && current.length >= 2) {
+        // Treat >=1 empty row in CSV/TXT or >=2 consecutive empty rows in Excel as table boundary
+        const threshold = isDelimitedText ? 1 : 2;
+        if (blankStreak >= threshold && current.length >= 2) {
           subBlocks.push(current);
           current = [];
         }
@@ -685,9 +820,14 @@ async function readWorkbookTableBlocks(file: File): Promise<{
     if (current.length >= 2) subBlocks.push(current);
 
     if (subBlocks.length === 1) {
-      finalizeBlock(sheetTitle, subBlocks[0]);
+      finalizeBlock(isDelimitedText ? 'الجدول الرئيسي' : sheetTitle, subBlocks[0]);
     } else {
-      subBlocks.forEach((blk, idx) => finalizeBlock(`${sheetTitle} (جدول ${idx + 1})`, blk));
+      subBlocks.forEach((blk, idx) =>
+        finalizeBlock(
+          isDelimitedText ? `جدول ${idx + 1}` : `${sheetTitle} (جدول ${idx + 1})`,
+          blk
+        )
+      );
     }
   }
 

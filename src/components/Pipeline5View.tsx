@@ -187,7 +187,7 @@ export function Pipeline5View({
             <input
               ref={fileRef}
               type="file"
-              accept=".xlsx,.xls,.csv"
+              accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.xltx,.xltm,.xlt,.csv,.tsv,.txt,.xml,.dif,.slk"
               onChange={(e) => void handleFile(e)}
               className="hidden"
             />

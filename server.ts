@@ -1,5 +1,6 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -16,8 +17,31 @@ const ALLOWED_GAS_HOSTS = new Set([
   'script.googleusercontent.com',
 ]);
 
-const ALLOWED_GET_ACTIONS = new Set(['ping', 'list']);
-const ALLOWED_POST_ACTIONS = new Set(['ping', 'saveDocument']);
+const ALLOWED_GET_ACTIONS = new Set(['ping', 'list', 'listTemplates']);
+const ALLOWED_POST_ACTIONS = new Set(['ping', 'saveDocument', 'saveTemplate', 'syncWorkspace']);
+
+const ALLOWED_TEMPLATE_SLOTS = new Set([
+  'income_source',
+  'balance_source',
+  'income_return_template',
+  'balance_return_template',
+  'payroll_template',
+]);
+const TEMPLATES_DIR = path.resolve(__dirname, 'saved_templates');
+
+function ensureTemplatesDir(): void {
+  if (!fs.existsSync(TEMPLATES_DIR)) {
+    fs.mkdirSync(TEMPLATES_DIR, { recursive: true });
+  }
+}
+
+function assertValidTemplateSlot(raw: string): string {
+  const slot = raw.trim();
+  if (!ALLOWED_TEMPLATE_SLOTS.has(slot)) {
+    throw new Error('معرّف النموذج غير صالح.');
+  }
+  return slot;
+}
 
 function assertAllowedGasUrl(rawUrl: string): URL {
   let parsed: URL;
@@ -134,6 +158,106 @@ const SYSTEM_INSTRUCTION = `أنت المساعد المالي والمحاسب�
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
+
+  // Persistent filesystem storage for user-uploaded reference templates
+  app.get('/api/templates', (_req, res) => {
+    try {
+      ensureTemplatesDir();
+      const metas: unknown[] = [];
+      for (const slot of ALLOWED_TEMPLATE_SLOTS) {
+        const metaPath = path.join(TEMPLATES_DIR, `${slot}.meta.json`);
+        if (fs.existsSync(metaPath)) {
+          try {
+            metas.push(JSON.parse(fs.readFileSync(metaPath, 'utf8')));
+          } catch {
+            // skip corrupted metadata file
+          }
+        }
+      }
+      res.json({ ok: true, templates: metas });
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر قراءة النماذج المحفوظة.' });
+    }
+  });
+
+  app.get('/api/templates/:slot', (req, res) => {
+    try {
+      const slot = assertValidTemplateSlot(req.params.slot);
+      ensureTemplatesDir();
+      const metaPath = path.join(TEMPLATES_DIR, `${slot}.meta.json`);
+      const dataPath = path.join(TEMPLATES_DIR, `${slot}.xlsx`);
+      if (!fs.existsSync(metaPath) || !fs.existsSync(dataPath)) {
+        res.status(404).json({ ok: false, error: 'النموذج غير موجود.' });
+        return;
+      }
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const dataBase64 = fs.readFileSync(dataPath).toString('base64');
+      const origPath = path.join(TEMPLATES_DIR, `${slot}.orig.bin`);
+      const originalDataBase64 = fs.existsSync(origPath)
+        ? fs.readFileSync(origPath).toString('base64')
+        : undefined;
+      res.json({ ok: true, meta, dataBase64, originalDataBase64 });
+    } catch (err: unknown) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر تحميل النموذج.' });
+    }
+  });
+
+  app.post('/api/templates/:slot', express.json({ limit: '25mb' }), (req, res) => {
+    try {
+      const slot = assertValidTemplateSlot(req.params.slot);
+      const { meta, dataBase64, originalDataBase64 } = req.body ?? {};
+      if (!meta || typeof meta !== 'object' || typeof dataBase64 !== 'string' || !dataBase64) {
+        res.status(400).json({ ok: false, error: 'بيانات النموذج غير مكتملة.' });
+        return;
+      }
+      ensureTemplatesDir();
+      const xlsxBuf = Buffer.from(dataBase64, 'base64');
+      fs.writeFileSync(path.join(TEMPLATES_DIR, `${slot}.xlsx`), xlsxBuf);
+      const origPath = path.join(TEMPLATES_DIR, `${slot}.orig.bin`);
+      if (typeof originalDataBase64 === 'string' && originalDataBase64.length > 0) {
+        fs.writeFileSync(origPath, Buffer.from(originalDataBase64, 'base64'));
+      } else if (fs.existsSync(origPath)) {
+        fs.unlinkSync(origPath);
+      }
+      fs.writeFileSync(
+        path.join(TEMPLATES_DIR, `${slot}.meta.json`),
+        JSON.stringify({ ...meta, slot }, null, 2),
+        'utf8'
+      );
+      res.json({ ok: true, slot, savedBytes: xlsxBuf.byteLength });
+    } catch (err: unknown) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر حفظ النموذج على الخادم.' });
+    }
+  });
+
+  app.delete('/api/templates/:slot', (req, res) => {
+    try {
+      const slot = assertValidTemplateSlot(req.params.slot);
+      ensureTemplatesDir();
+      for (const ext of ['.meta.json', '.xlsx', '.orig.bin']) {
+        const p = path.join(TEMPLATES_DIR, `${slot}${ext}`);
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      }
+      res.json({ ok: true, slot });
+    } catch (err: unknown) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر حذف النموذج.' });
+    }
+  });
+
+  app.delete('/api/templates', (_req, res) => {
+    try {
+      ensureTemplatesDir();
+      for (const slot of ALLOWED_TEMPLATE_SLOTS) {
+        for (const ext of ['.meta.json', '.xlsx', '.orig.bin']) {
+          const p = path.join(TEMPLATES_DIR, `${slot}${ext}`);
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        }
+      }
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر مسح النماذج.' });
+    }
+  });
 
   app.post('/api/gas-proxy', async (req, res) => {
     try {
@@ -275,6 +399,25 @@ async function startServer() {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // Suppress Vite 8 client WebSocket connection permanently when HMR is disabled
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result || !result.code) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled: WebSocket connection suppressed */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.end(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   }

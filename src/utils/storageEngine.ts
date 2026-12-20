@@ -9,7 +9,16 @@ import type {
   PayrollEmployeeRaw,
   PayrollSettings,
   RawSheetPreview,
+  TemplateMeta,
+  TemplateSlotId,
 } from '../types/finance';
+
+export interface SavedTemplateRecord extends TemplateMeta {
+  /** Normalized .xlsx binary (preserves full styling for ExcelJS export) */
+  data: ArrayBuffer;
+  /** Original uploaded file bytes when different from data (e.g. .xls/.ods/.csv) */
+  originalData?: ArrayBuffer;
+}
 
 export type UploadPipelineId = 'pipeline1' | 'pipeline2' | 'pipeline4' | 'pipeline5';
 
@@ -49,9 +58,10 @@ export interface WorkspaceSnapshot {
 }
 
 const DB_NAME = 'srdc_workspace_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_WORKSPACE = 'workspace';
 const STORE_FILES = 'files';
+const STORE_TEMPLATES = 'templates';
 const WORKSPACE_KEY = 'current';
 const LS_FALLBACK_KEY = 'srdc_v4_workspace_backup';
 
@@ -96,6 +106,9 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_FILES)) {
         db.createObjectStore(STORE_FILES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_TEMPLATES)) {
+        db.createObjectStore(STORE_TEMPLATES, { keyPath: 'slot' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -349,9 +362,12 @@ export async function clearAllStoredData(): Promise<void> {
     try {
       const db = await openDB();
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction([STORE_WORKSPACE, STORE_FILES], 'readwrite');
+        const tx = db.transaction([STORE_WORKSPACE, STORE_FILES, STORE_TEMPLATES], 'readwrite');
         tx.objectStore(STORE_WORKSPACE).clear();
         tx.objectStore(STORE_FILES).clear();
+        if (db.objectStoreNames.contains(STORE_TEMPLATES)) {
+          tx.objectStore(STORE_TEMPLATES).clear();
+        }
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -359,4 +375,198 @@ export async function clearAllStoredData(): Promise<void> {
       // ignore
     }
   }
+  try {
+    await fetch('/api/templates', { method: 'DELETE' });
+  } catch {
+    // ignore on static hosts or offline
+  }
 }
+
+// =====================================================================
+// Reference Templates Persistence (IndexedDB + Server site files /api/templates)
+// =====================================================================
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function saveTemplateToIdbOnly(record: SavedTemplateRecord): Promise<boolean> {
+  if (!isIndexedDBAvailable()) return false;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_TEMPLATES, 'readwrite');
+      tx.objectStore(STORE_TEMPLATES).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB template save aborted'));
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function saveTemplateRecord(record: SavedTemplateRecord): Promise<boolean> {
+  const idbOk = await saveTemplateToIdbOnly(record);
+  let serverOk = false;
+  try {
+    const { data, originalData, ...meta } = record;
+    const res = await fetch(`/api/templates/${encodeURIComponent(record.slot)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        meta,
+        dataBase64: arrayBufferToBase64(data),
+        originalDataBase64: originalData ? arrayBufferToBase64(originalData) : undefined,
+      }),
+    });
+    serverOk = res.ok;
+  } catch {
+    // Graceful fallback when running on a static host without Express backend
+  }
+  return idbOk || serverOk;
+}
+
+export async function listTemplates(): Promise<TemplateMeta[]> {
+  const bySlot = new Map<TemplateSlotId, TemplateMeta>();
+
+  if (isIndexedDBAvailable()) {
+    try {
+      const db = await openDB();
+      const all = await new Promise<SavedTemplateRecord[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_TEMPLATES, 'readonly');
+        const req = tx.objectStore(STORE_TEMPLATES).getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => reject(req.error);
+      });
+      for (const rec of all) {
+        const { data: _d, originalData: _o, ...meta } = rec;
+        bySlot.set(meta.slot, meta);
+      }
+    } catch {
+      // fall through to server check
+    }
+  }
+
+  try {
+    const res = await fetch('/api/templates');
+    if (res.ok) {
+      const payload = (await res.json()) as { ok?: boolean; templates?: TemplateMeta[] };
+      if (payload.ok && Array.isArray(payload.templates)) {
+        for (const meta of payload.templates) {
+          if (meta && meta.slot && !bySlot.has(meta.slot)) {
+            bySlot.set(meta.slot, meta);
+          }
+        }
+      }
+    }
+  } catch {
+    // Static host or offline — IndexedDB copy is returned
+  }
+
+  return Array.from(bySlot.values());
+}
+
+export async function getTemplateRecord(slot: TemplateSlotId): Promise<SavedTemplateRecord | null> {
+  if (isIndexedDBAvailable()) {
+    try {
+      const db = await openDB();
+      const item = await new Promise<SavedTemplateRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_TEMPLATES, 'readonly');
+        const req = tx.objectStore(STORE_TEMPLATES).get(slot);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (item) return item;
+    } catch {
+      // try server copy
+    }
+  }
+
+  try {
+    const res = await fetch(`/api/templates/${encodeURIComponent(slot)}`);
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      meta?: TemplateMeta;
+      dataBase64?: string;
+      originalDataBase64?: string;
+    };
+    if (!payload.ok || !payload.meta || !payload.dataBase64) return null;
+    const rec: SavedTemplateRecord = {
+      ...payload.meta,
+      slot,
+      data: base64ToArrayBuffer(payload.dataBase64),
+      originalData: payload.originalDataBase64
+        ? base64ToArrayBuffer(payload.originalDataBase64)
+        : undefined,
+    };
+    void saveTemplateToIdbOnly(rec);
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadTemplateFile(slot: TemplateSlotId): Promise<boolean> {
+  const rec = await getTemplateRecord(slot);
+  if (!rec) return false;
+  const bytes = rec.originalData ?? rec.data;
+  const blob = new Blob([bytes], {
+    type: rec.mimeType || 'application/octet-stream',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = rec.fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
+}
+
+export async function deleteTemplateRecord(slot: TemplateSlotId): Promise<boolean> {
+  let idbOk = false;
+  if (isIndexedDBAvailable()) {
+    try {
+      const db = await openDB();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_TEMPLATES, 'readwrite');
+        tx.objectStore(STORE_TEMPLATES).delete(slot);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      idbOk = true;
+    } catch {
+      idbOk = false;
+    }
+  }
+  let serverOk = false;
+  try {
+    const res = await fetch(`/api/templates/${encodeURIComponent(slot)}`, {
+      method: 'DELETE',
+    });
+    serverOk = res.ok;
+  } catch {
+    // ignore on static hosts
+  }
+  return idbOk || serverOk;
+}
+

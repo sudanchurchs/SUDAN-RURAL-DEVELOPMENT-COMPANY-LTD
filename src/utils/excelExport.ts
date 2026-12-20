@@ -11,6 +11,11 @@ import {
   type Pipeline4Output,
   type Pipeline5Output,
 } from '../types/finance';
+import {
+  buildBalanceWorkbookFromTemplate,
+  buildIncomeWorkbookFromTemplate,
+  buildPayrollWorkbookFromTemplate,
+} from './templateEngine';
 
 const NAVY = 'FF0B1F3A';
 const GOLD = 'FFC89B3C';
@@ -699,8 +704,24 @@ function buildBalanceDetailsSheet(
   });
 }
 
-export async function exportPipeline1Excel(p1: Pipeline1Output, periodLabel: string) {
+export async function exportPipeline1Excel(
+  p1: Pipeline1Output,
+  periodLabel: string,
+  templateBuffer?: ArrayBuffer | null
+) {
   const safePeriod = periodLabel.trim() || 'الفترة_الحالية';
+  if (templateBuffer && templateBuffer.byteLength > 0) {
+    try {
+      const tplWb = await buildIncomeWorkbookFromTemplate(templateBuffer, p1, safePeriod);
+      downloadWorkbook(
+        await tplWb.xlsx.writeBuffer(),
+        `الرواجع_الشهرية_قائمة_الدخل_${safeFilePart(safePeriod, 'الحالية')}.xlsx`
+      );
+      return;
+    } catch {
+      // Fallback to official corporate layout if uploaded template is unreadable
+    }
+  }
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
@@ -709,8 +730,24 @@ export async function exportPipeline1Excel(p1: Pipeline1Output, periodLabel: str
   downloadWorkbook(await wb.xlsx.writeBuffer(), `الرواجع_الشهرية_قائمة_الدخل_${safeFilePart(safePeriod, 'الحالية')}.xlsx`);
 }
 
-export async function exportPipeline2Excel(p2: Pipeline2Output, periodLabel: string) {
+export async function exportPipeline2Excel(
+  p2: Pipeline2Output,
+  periodLabel: string,
+  templateBuffer?: ArrayBuffer | null
+) {
   const safePeriod = periodLabel.trim() || 'الفترة_الحالية';
+  if (templateBuffer && templateBuffer.byteLength > 0) {
+    try {
+      const tplWb = await buildBalanceWorkbookFromTemplate(templateBuffer, p2, safePeriod);
+      downloadWorkbook(
+        await tplWb.xlsx.writeBuffer(),
+        `الرواجع_الشهرية_الميزانية_${safeFilePart(safePeriod, 'الحالية')}.xlsx`
+      );
+      return;
+    } catch {
+      // Fallback to official corporate layout if uploaded template is unreadable
+    }
+  }
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
@@ -781,9 +818,27 @@ export async function exportPipeline3Excel(
 export async function exportPipeline4Excel(
   p4: Pipeline4Output,
   settings: PayrollSettings,
-  yearLabel = ''
+  yearLabel = '',
+  templateBuffer?: ArrayBuffer | null
 ) {
   const safeYear = yearLabel.trim() || 'المعدلة';
+  if (templateBuffer && templateBuffer.byteLength > 0) {
+    try {
+      const tplWb = await buildPayrollWorkbookFromTemplate(
+        templateBuffer,
+        p4,
+        settings,
+        safeYear
+      );
+      downloadWorkbook(
+        await tplWb.xlsx.writeBuffer(),
+        `ملف_جدول_المرتبات_والمزايا_المحدث_${safeFilePart(safeYear, 'المعدلة')}.xlsx`
+      );
+      return;
+    } catch {
+      // Fallback to official corporate layout if uploaded template is unreadable
+    }
+  }
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
