@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import {
+  BALANCE_CATEGORY_LABELS,
   COMPANY_INFO,
   type AnalyticalTableReport,
   type BudgetGrowthSettings,
@@ -39,6 +40,38 @@ async function fetchLogoBuffer(): Promise<ArrayBuffer | null> {
   }
 }
 
+function safeFilePart(raw: string, fallback: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\\/?*[\]:<>|"'\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 60);
+  return cleaned || fallback;
+}
+
+function applyPrintPageSetup(
+  ws: ExcelJS.Worksheet,
+  orientation: 'portrait' | 'landscape' = 'landscape'
+) {
+  ws.pageSetup = {
+    paperSize: 9, // A4
+    orientation,
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    horizontalCentered: true,
+    margins: {
+      left: 0.3,
+      right: 0.3,
+      top: 0.4,
+      bottom: 0.4,
+      header: 0.2,
+      footer: 0.2,
+    },
+  };
+}
+
 function downloadWorkbook(buffer: ExcelJS.Buffer, filename: string) {
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -47,10 +80,12 @@ function downloadWorkbook(buffer: ExcelJS.Buffer, filename: string) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // Delay revoke so Android Chrome / iOS Safari finish reading the Blob before cleanup
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 function thinBorder(cell: ExcelJS.Cell) {
@@ -118,6 +153,7 @@ function applyCorporateBanner(
   if (logoId !== null) {
     ws.addImage(logoId, { tl: { col: 0.05, row: 0.06 }, ext: { width: 46, height: 46 } });
   }
+  applyPrintPageSetup(ws, colCount >= 6 ? 'landscape' : 'portrait');
 }
 
 function styleTableHeader(ws: ExcelJS.Worksheet, rowNum: number, headers: string[]) {
@@ -458,53 +494,62 @@ function buildPayrollAndHumanCapitalSheets(
       const row = ws.getRow(r);
       const raw = empRow.raw;
       row.getCell(1).value = eIdx + 1;
-      row.getCell(2).value = raw.name;
-      row.getCell(3).value = raw.grade;
-      row.getCell(4).value = raw.basic;
+      row.getCell(2).value = String(raw.name ?? '');
+      row.getCell(3).value = String(raw.grade ?? '');
+      row.getCell(4).value = Number.isFinite(raw.basic) ? raw.basic : 0;
       // Live Excel formulas linked to Rate_Cell ($B$4)
       row.getCell(5).value = { formula: `ROUND(D${r}*$B$4,2)`, result: empRow.increment };
       row.getCell(6).value = { formula: `D${r}+E${r}`, result: empRow.basicAfterIncrement };
 
       const ratioExpr = `IF(D${r}>0,F${r}/D${r},1)`;
       const linkedAllowances: [number, number, number][] = [
-        [7, raw.hospitality, empRow.hospitality],
-        [8, raw.housing, empRow.housing],
-        [9, raw.professional, empRow.professional],
-        [11, raw.costOfLiving, empRow.costOfLiving],
-        [12, raw.expenses, empRow.expenses],
+        [7, Number.isFinite(raw.hospitality) ? raw.hospitality : 0, empRow.hospitality],
+        [8, Number.isFinite(raw.housing) ? raw.housing : 0, empRow.housing],
+        [9, Number.isFinite(raw.professional) ? raw.professional : 0, empRow.professional],
+        [11, Number.isFinite(raw.costOfLiving) ? raw.costOfLiving : 0, empRow.costOfLiving],
+        [12, Number.isFinite(raw.expenses) ? raw.expenses : 0, empRow.expenses],
       ];
       for (const [colIdx, baseVal, calcVal] of linkedAllowances) {
         if (settings.applyScope === 'total_gross') {
-          row.getCell(colIdx).value = { formula: `ROUND(${baseVal}*(1+$B$4),2)`, result: calcVal };
+          row.getCell(colIdx).value = { formula: `ROUND((${baseVal})*(1+$B$4),2)`, result: calcVal };
         } else {
           row.getCell(colIdx).value = settings.scaleLinkedAllowances
-            ? { formula: `ROUND(${baseVal}*${ratioExpr},2)`, result: calcVal }
+            ? { formula: `ROUND((${baseVal})*${ratioExpr},2)`, result: calcVal }
             : baseVal;
         }
       }
 
       const fixedAllowances: [number, number, number][] = [
-        [10, raw.mileage, empRow.mileage],
-        [13, raw.childrenAllowance, empRow.childrenAllowance],
-        [14, raw.familyAllowance, empRow.familyAllowance],
-        [15, raw.extraAllowances, empRow.extraAllowances],
+        [10, Number.isFinite(raw.mileage) ? raw.mileage : 0, empRow.mileage],
+        [13, Number.isFinite(raw.childrenAllowance) ? raw.childrenAllowance : 0, empRow.childrenAllowance],
+        [14, Number.isFinite(raw.familyAllowance) ? raw.familyAllowance : 0, empRow.familyAllowance],
+        [15, Number.isFinite(raw.extraAllowances) ? raw.extraAllowances : 0, empRow.extraAllowances],
       ];
       for (const [colIdx, baseVal, calcVal] of fixedAllowances) {
         row.getCell(colIdx).value =
           settings.applyScope === 'total_gross'
-            ? { formula: `ROUND(${baseVal}*(1+$B$4),2)`, result: calcVal }
+            ? { formula: `ROUND((${baseVal})*(1+$B$4),2)`, result: calcVal }
             : baseVal;
       }
 
+      const includedCustomLetters: string[] = [];
       customCols.forEach((cc, cIdx) => {
-        row.getCell(fixedHeaders.length + 1 + cIdx).value = empRow.customValues[cc.id] ?? 0;
+        const colIdx = fixedHeaders.length + 1 + cIdx;
+        row.getCell(colIdx).value = empRow.customValues[cc.id] ?? 0;
+        if (cc.includeInMonthly !== false) {
+          includedCustomLetters.push(`${ws.getColumn(colIdx).letter}${r}`);
+        }
       });
 
+      const allCustomIncluded = includedCustomLetters.length === customCols.length;
       const lastSumLetter = ws.getColumn(monthlyColIdx - 1).letter;
-      row.getCell(monthlyColIdx).value = { formula: `SUM(F${r}:${lastSumLetter}${r})`, result: empRow.monthlyTotal };
+      const monthlyFormula = allCustomIncluded
+        ? `SUM(F${r}:${lastSumLetter}${r})`
+        : [`SUM(F${r}:O${r})`, ...includedCustomLetters].join('+');
+      row.getCell(monthlyColIdx).value = { formula: monthlyFormula, result: empRow.monthlyTotal };
       row.getCell(annualColIdx).value = { formula: `${monthlyLetter}${r}*12`, result: empRow.annualTotal };
       row.getCell(clothingColIdx).value = { formula: `ROUND(${monthlyLetter}${r}*$D$4,2)`, result: empRow.clothingAllowance };
-      row.getCell(bonusColIdx).value = empRow.annualBonus;
+      row.getCell(bonusColIdx).value = Number.isFinite(empRow.annualBonus) ? empRow.annualBonus : 0;
       row.getCell(compColIdx).value = {
         formula: `${annualLetter}${r}+${clothingLetter}${r}+${bonusLetter}${r}`,
         result: empRow.comprehensiveAnnualCost,
@@ -601,20 +646,77 @@ function buildPayrollAndHumanCapitalSheets(
 // =====================================================================
 // Export Functions for All 5 Pipelines
 // =====================================================================
+function buildIncomeDetailsSheet(
+  wb: ExcelJS.Workbook,
+  logoId: number | null,
+  p1: Pipeline1Output,
+  periodLabel: string
+) {
+  const ws = wb.addWorksheet('تفاصيل_بنود_الدخل');
+  applyCorporateBanner(ws, logoId, 'تفاصيل بنود قائمة الدخل المستوردة', `الفترة: ${periodLabel}`, 4, 5);
+  ws.columns = [{ width: 42 }, { width: 28 }, { width: 20 }, { width: 20 }];
+  styleTableHeader(ws, 5, ['البند الأصلي', 'التصنيف في الراجعة', 'الشهر الحالي', 'الشهر السابق']);
+  let r = 6;
+  p1.lines.forEach((l, i) => {
+    const row = ws.getRow(r);
+    const catLabel = p1.grouped.find((g) => g.category === l.category)?.labelAr ?? l.category;
+    row.getCell(1).value = l.label;
+    row.getCell(2).value = catLabel;
+    row.getCell(3).value = l.currentAmount;
+    row.getCell(4).value = l.previousAmount;
+    row.getCell(3).numFmt = NUM_FMT;
+    row.getCell(4).numFmt = NUM_FMT;
+    for (let c = 1; c <= 4; c++) {
+      if (i % 2 === 1) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+      thinBorder(row.getCell(c));
+    }
+    r++;
+  });
+}
+
+function buildBalanceDetailsSheet(
+  wb: ExcelJS.Workbook,
+  logoId: number | null,
+  p2: Pipeline2Output,
+  periodLabel: string
+) {
+  const ws = wb.addWorksheet('تفاصيل_بنود_الميزانية');
+  applyCorporateBanner(ws, logoId, 'تفاصيل بنود الميزانية / المركز المالي المستوردة', `الفترة: ${periodLabel}`, 3, 5);
+  ws.columns = [{ width: 44 }, { width: 32 }, { width: 22 }];
+  styleTableHeader(ws, 5, ['البند الأصلي', 'التصنيف في الراجعة', 'الرصيد']);
+  let r = 6;
+  p2.lines.forEach((l, i) => {
+    const row = ws.getRow(r);
+    row.getCell(1).value = l.label;
+    row.getCell(2).value = BALANCE_CATEGORY_LABELS[l.category] ?? l.category;
+    row.getCell(3).value = l.amount;
+    row.getCell(3).numFmt = NUM_FMT;
+    for (let c = 1; c <= 3; c++) {
+      if (i % 2 === 1) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+      thinBorder(row.getCell(c));
+    }
+    r++;
+  });
+}
+
 export async function exportPipeline1Excel(p1: Pipeline1Output, periodLabel: string) {
+  const safePeriod = periodLabel.trim() || 'الفترة_الحالية';
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
-  buildIncomeReturnSheet(wb, logoId, p1, periodLabel);
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `الرواجع_الشهرية_قائمة_الدخل_${periodLabel}.xlsx`);
+  buildIncomeReturnSheet(wb, logoId, p1, safePeriod);
+  if (p1.lines.length > 0) buildIncomeDetailsSheet(wb, logoId, p1, safePeriod);
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `الرواجع_الشهرية_قائمة_الدخل_${safeFilePart(safePeriod, 'الحالية')}.xlsx`);
 }
 
 export async function exportPipeline2Excel(p2: Pipeline2Output, periodLabel: string) {
+  const safePeriod = periodLabel.trim() || 'الفترة_الحالية';
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
-  buildBalanceReturnSheet(wb, logoId, p2, periodLabel);
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `الرواجع_الشهرية_الميزانية_${periodLabel}.xlsx`);
+  buildBalanceReturnSheet(wb, logoId, p2, safePeriod);
+  if (p2.lines.length > 0) buildBalanceDetailsSheet(wb, logoId, p2, safePeriod);
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `الرواجع_الشهرية_الميزانية_${safeFilePart(safePeriod, 'الحالية')}.xlsx`);
 }
 
 export async function exportPipeline3Excel(
@@ -623,16 +725,19 @@ export async function exportPipeline3Excel(
   p3: Pipeline3Output,
   periodLabel: string
 ) {
+  const safePeriod = periodLabel.trim() || 'الفترة_الحالية';
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
 
   const exec = wb.addWorksheet('الملخص_التنفيذي');
-  const bsRefs = buildBalanceReturnSheet(wb, logoId, p2, periodLabel);
-  const isRefs = buildIncomeReturnSheet(wb, logoId, p1, periodLabel);
+  const bsRefs = buildBalanceReturnSheet(wb, logoId, p2, safePeriod);
+  const isRefs = buildIncomeReturnSheet(wb, logoId, p1, safePeriod);
+  if (p1.lines.length > 0) buildIncomeDetailsSheet(wb, logoId, p1, safePeriod);
+  if (p2.lines.length > 0) buildBalanceDetailsSheet(wb, logoId, p2, safePeriod);
 
   // Fill Executive Summary with live cross-sheet links
-  applyCorporateBanner(exec, logoId, 'ملف الرواجع الشامل للبنك المركزي — الملخص التنفيذي', `الفترة: ${periodLabel}`, 3, 5);
+  applyCorporateBanner(exec, logoId, 'ملف الرواجع الشامل للبنك المركزي — الملخص التنفيذي', `الفترة: ${safePeriod}`, 3, 5);
   exec.columns = [{ width: 38 }, { width: 22 }, { width: 24 }];
   styleTableHeader(exec, 5, ['المؤشر الرئيسي', 'القيمة', 'الحالة / المصدر']);
   const kpis: [string, { formula: string; result: number }, string][] = [
@@ -652,7 +757,7 @@ export async function exportPipeline3Excel(
 
   // Reconciliation sheet
   const rec = wb.addWorksheet('التدقيق_والمطابقة');
-  applyCorporateBanner(rec, logoId, 'تقرير المطابقة والتدقيق بين القوائم المالية', `الفترة: ${periodLabel}`, 5, 5);
+  applyCorporateBanner(rec, logoId, 'تقرير المطابقة والتدقيق بين القوائم المالية', `الفترة: ${safePeriod}`, 5, 5);
   rec.columns = [{ width: 36 }, { width: 20 }, { width: 20 }, { width: 16 }, { width: 16 }];
   styleTableHeader(rec, 5, ['اسم الفحص', 'القيمة الأولى', 'القيمة المقابلة', 'الفرق', 'الحالة']);
   p3.checks.forEach((chk, i) => {
@@ -670,19 +775,20 @@ export async function exportPipeline3Excel(
     for (let c = 1; c <= 5; c++) thinBorder(row.getCell(c));
   });
 
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_الرواجع_الشامل_للبنك_المركزي_${periodLabel}.xlsx`);
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_الرواجع_الشامل_للبنك_المركزي_${safeFilePart(safePeriod, 'الحالية')}.xlsx`);
 }
 
 export async function exportPipeline4Excel(
   p4: Pipeline4Output,
   settings: PayrollSettings,
-  yearLabel = '2027'
+  yearLabel = ''
 ) {
+  const safeYear = yearLabel.trim() || 'المعدلة';
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
-  buildPayrollAndHumanCapitalSheets(wb, logoId, p4, settings, yearLabel);
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_جدول_المرتبات_والمزايا_المحدث_${yearLabel}.xlsx`);
+  buildPayrollAndHumanCapitalSheets(wb, logoId, p4, settings, safeYear);
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_جدول_المرتبات_والمزايا_المحدث_${safeFilePart(safeYear, 'المعدلة')}.xlsx`);
 }
 
 export async function exportPipeline5Excel(
@@ -694,25 +800,27 @@ export async function exportPipeline5Excel(
   budgetSettings: BudgetGrowthSettings,
   yearLabel = '2027'
 ) {
+  const safeYear = yearLabel.trim() || 'المستهدفة';
   const wb = new ExcelJS.Workbook();
   wb.creator = COMPANY_INFO.nameAr;
   const logoId = await fetchLogoBuffer().then((b) => (b ? wb.addImage({ buffer: b, extension: 'jpeg' }) : null));
 
-  const budgetWs = wb.addWorksheet(`الموازنة_التقديرية_${yearLabel}`);
-  const pRefs = buildPayrollAndHumanCapitalSheets(wb, logoId, p4, payrollSettings, yearLabel);
+  const usedBudgetNames = new Set<string>();
+  const budgetWs = wb.addWorksheet(safeSheetName(`الموازنة_التقديرية_${safeYear}`, usedBudgetNames, 'الموازنة_التقديرية'));
+  const pRefs = buildPayrollAndHumanCapitalSheets(wb, logoId, p4, payrollSettings, safeYear);
   buildIncomeReturnSheet(wb, logoId, p1, `الأساس 2026`);
   buildBalanceReturnSheet(wb, logoId, p2, `الأساس 2026`);
 
   applyCorporateBanner(
     budgetWs,
     logoId,
-    `خطة الموازنة التقديرية الشاملة — ${yearLabel}`,
+    `خطة الموازنة التقديرية الشاملة — ${safeYear}`,
     'مربوطة تلقائياً بجدول العنصر البشري والمرتبات',
     5,
     5
   );
   budgetWs.columns = [{ width: 42 }, { width: 20 }, { width: 20 }, { width: 18 }, { width: 16 }];
-  styleTableHeader(budgetWs, 5, ['البند', 'الفعلي 2026 (سنوي)', `المقدر ${yearLabel}`, 'مقدار التغير', 'نسبة التغير %']);
+  styleTableHeader(budgetWs, 5, ['البند', 'الفعلي 2026 (سنوي)', `المقدر ${safeYear}`, 'مقدار التغير', 'نسبة التغير %']);
 
   let r = 6;
   const writeBudgetRow = (label: string, actual: number, budgetVal: number | { formula: string; result: number }, bg?: string) => {
@@ -765,7 +873,7 @@ export async function exportPipeline5Excel(
   );
   writeBudgetRow('النفقات الرأسمالية والاستثمارية', 0, budgetSettings.capexBudget2027);
 
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_خطة_الموازنة_التقديرية_الشاملة_${yearLabel}.xlsx`);
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `ملف_خطة_الموازنة_التقديرية_الشاملة_${safeFilePart(safeYear, 'المستهدفة')}.xlsx`);
 }
 
 // =====================================================================
@@ -975,8 +1083,8 @@ export async function exportSingleAnalyticalReportExcel(
   const used = new Set<string>();
   const shName = safeSheetName(report.tableTitle, used, 'تقرير_تحليلي');
   writeAnalyticalReportSheet(wb, logoId, report, yearLabel, shName);
-  const safeFile = report.tableTitle.replace(/[\\/?*[\]:<>|"]/g, '_').slice(0, 60);
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `تقرير_تحليلي_${safeFile}_${yearLabel}.xlsx`);
+  const safeFile = safeFilePart(report.tableTitle, 'تقرير');
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `تقرير_تحليلي_${safeFile}_${safeFilePart(yearLabel, 'الحالية')}.xlsx`);
 }
 
 export async function exportAllAnalyticalReportsExcel(
@@ -1018,6 +1126,6 @@ export async function exportAllAnalyticalReportsExcel(
     writeAnalyticalReportSheet(wb, logoId, rep, yearLabel, shName);
   });
 
-  const fileTag = sourceFileName ? sourceFileName.replace(/\.[^.]+$/, '').replace(/[\\/?*[\]:<>|"]/g, '_').slice(0, 35) : 'الشاملة';
-  downloadWorkbook(await wb.xlsx.writeBuffer(), `التقارير_التحليلية_${fileTag}_${yearLabel}.xlsx`);
+  const fileTag = sourceFileName ? safeFilePart(sourceFileName.replace(/\.[^.]+$/, ''), 'التقارير') : 'الشاملة';
+  downloadWorkbook(await wb.xlsx.writeBuffer(), `التقارير_التحليلية_${fileTag}_${safeFilePart(yearLabel, 'الحالية')}.xlsx`);
 }

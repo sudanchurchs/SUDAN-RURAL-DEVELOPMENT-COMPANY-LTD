@@ -3,9 +3,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FileDown,
   FileSpreadsheet,
+  Loader2,
   Plus,
-  Printer,
   Trash2,
   Upload,
   XCircle,
@@ -22,6 +23,7 @@ import {
 import { PrintHeader } from './PrintHeader';
 import { SideBySideComparison } from './SideBySideComparison';
 import { exportPipeline1Excel } from '../utils/excelExport';
+import { exportPipeline1Pdf } from '../utils/pdfExport';
 
 interface Pipeline1ViewProps {
   p1: Pipeline1Output;
@@ -52,6 +54,8 @@ export function Pipeline1View({
 }: Pipeline1ViewProps) {
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
   const [showCompare, setShowCompare] = useState(true);
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -62,11 +66,34 @@ export function Pipeline1View({
   };
 
   const handleExport = async () => {
+    if (p1.lines.length === 0) {
+      onNotify('لا توجد بيانات قائمة دخل للتصدير بعد. ارفع ملفاً أولاً.', true);
+      return;
+    }
+    setExportingExcel(true);
     try {
-      await exportPipeline1Excel(p1, periodLabel);
-      onNotify('تم تصدير راجعة قائمة الدخل بالمعادلات الحية بنجاح.');
+      await exportPipeline1Excel(p1, periodLabel || 'الفترة الحالية');
+      onNotify('تم تصدير راجعة قائمة الدخل كملف Excel بالمعادلات الحية بنجاح.');
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (p1.lines.length === 0) {
+      onNotify('لا توجد بيانات قائمة دخل لتصديرها إلى PDF. ارفع ملفاً أولاً.', true);
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      await exportPipeline1Pdf(p1, periodLabel || 'الفترة الحالية');
+      onNotify('تم تصدير راجعة قائمة الدخل كملف PDF بنجاح.');
+    } catch {
+      onNotify('تعذر إنشاء ملف PDF. حاول مرة أخرى.', true);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -84,7 +111,14 @@ export function Pipeline1View({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {p1.lines.map((line) => (
+            {p1.lines.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                  لا توجد بنود قائمة دخل بعد. ارفع ملف Excel أو CSV أو أضف بنداً يدوياً.
+                </td>
+              </tr>
+            ) : (
+              p1.lines.map((line) => (
               <tr key={line.id} className="hover:bg-slate-50">
                 <td className="px-1.5 py-1.5 min-w-[115px]">
                   <input
@@ -136,7 +170,8 @@ export function Pipeline1View({
                   </button>
                 </td>
               </tr>
-            ))}
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -261,22 +296,28 @@ export function Pipeline1View({
       </div>
 
       {/* Mandatory Conversion Check */}
-      <div
-        className={`rounded-lg px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border ${
-          p1.isReconciled
-            ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
-            : 'bg-[#FEF2F2] text-[#DC2626] border-red-200'
-        }`}
-      >
-        <span className="flex items-center gap-1.5">
-          {p1.isReconciled ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-          فحص مطابقة التحويل (الناتج - قائمة الدخل الأصلية)
-        </span>
-        <span className="tabular-nums whitespace-nowrap">
-          <span dir="ltr" className="font-mono">{fmt(p1.reconciliationDiff)}</span>{' '}
-          {COMPANY_INFO.currency}
-        </span>
-      </div>
+      {p1.lines.length > 0 ? (
+        <div
+          className={`rounded-lg px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border ${
+            p1.isReconciled
+              ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
+              : 'bg-[#FEF2F2] text-[#DC2626] border-red-200'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            {p1.isReconciled ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+            فحص مطابقة التحويل (الناتج - قائمة الدخل الأصلية)
+          </span>
+          <span className="tabular-nums whitespace-nowrap">
+            <span dir="ltr" className="font-mono">{fmt(p1.reconciliationDiff)}</span>{' '}
+            {COMPANY_INFO.currency}
+          </span>
+        </div>
+      ) : (
+        <div className="rounded-lg px-3.5 py-2.5 text-xs font-semibold text-slate-500 bg-slate-50 border border-slate-200 text-center">
+          ارفع ملف قائمة الدخل لعرض الراجعة المحوّلة وفحص المطابقة.
+        </div>
+      )}
     </div>
   );
 
@@ -303,6 +344,7 @@ export function Pipeline1View({
             type="text"
             value={periodLabel}
             onChange={(e) => onPeriodChange(e.target.value)}
+            placeholder="الشهر والسنة"
             aria-label="الشهر والسنة"
             className="w-32 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
           />
@@ -324,19 +366,21 @@ export function Pipeline1View({
           </button>
           <button
             type="button"
+            disabled={exportingExcel}
             onClick={() => void handleExport()}
-            className="px-3 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            تصدير Excel (معادلات)
+            {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+            {exportingExcel ? 'جارٍ التصدير...' : 'تصدير Excel'}
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] flex items-center gap-1.5 cursor-pointer"
+            disabled={exportingPdf}
+            onClick={() => void handleExportPdf()}
+            className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" />
-            طباعة PDF
+            {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+            {exportingPdf ? 'جارٍ تجهيز PDF...' : 'تصدير PDF'}
           </button>
         </div>
       </div>

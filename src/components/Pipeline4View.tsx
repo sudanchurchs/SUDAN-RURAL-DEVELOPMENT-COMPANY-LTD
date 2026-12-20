@@ -2,9 +2,10 @@ import { useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  FileDown,
   FileSpreadsheet,
+  Loader2,
   Plus,
-  Printer,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
 } from '../types/finance';
 import { PrintHeader } from './PrintHeader';
 import { exportPipeline4Excel } from '../utils/excelExport';
+import { exportPipeline4Pdf } from '../utils/pdfExport';
 
 interface Pipeline4ViewProps {
   p4: Pipeline4Output;
@@ -59,6 +61,8 @@ export function Pipeline4View({
   const [newColFormula, setNewColFormula] = useState('');
   const [newColBranch, setNewColBranch] = useState('all');
   const [showAddCol, setShowAddCol] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const visibleGroups =
@@ -73,12 +77,37 @@ export function Pipeline4View({
     await onUploadFile(f);
   };
 
+  const hasEmployees = p4.grandTotals.employeeCount > 0;
+
   const handleExport = async () => {
+    if (!hasEmployees) {
+      onNotify('لا توجد بيانات موظفين للتصدير بعد. ارفع ملف المرتبات أولاً.', true);
+      return;
+    }
+    setExportingExcel(true);
     try {
-      await exportPipeline4Excel(p4, settings, yearLabel);
-      onNotify(`تم تصدير جدول مرتبات ${yearLabel} وجدول العنصر البشري بالمعادلات الحية.`);
+      await exportPipeline4Excel(p4, settings, yearLabel || 'المعدلة');
+      onNotify(`تم تصدير جدول مرتبات ${yearLabel || 'المعدلة'} وجدول العنصر البشري كملف Excel بالمعادلات الحية.`);
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!hasEmployees) {
+      onNotify('لا توجد بيانات موظفين لتصديرها إلى PDF. ارفع ملف المرتبات أولاً.', true);
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      await exportPipeline4Pdf(p4, settings, yearLabel || 'المعدلة');
+      onNotify(`تم تصدير ملف المرتبات المعدل (${yearLabel || 'المعدلة'}) كملف PDF بنجاح.`);
+    } catch {
+      onNotify('تعذر إنشاء ملف PDF. حاول مرة أخرى.', true);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -133,19 +162,21 @@ export function Pipeline4View({
             </button>
             <button
               type="button"
+              disabled={exportingExcel}
               onClick={() => void handleExport()}
-              className="px-3 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              تصدير Excel (معادلات)
+              {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+              {exportingExcel ? 'جارٍ التصدير...' : 'تصدير Excel'}
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
-              className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] flex items-center gap-1.5 cursor-pointer"
+              disabled={exportingPdf}
+              onClick={() => void handleExportPdf()}
+              className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
-              طباعة PDF
+              {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+              {exportingPdf ? 'جارٍ تجهيز PDF...' : 'تصدير PDF'}
             </button>
           </div>
         </div>
@@ -213,6 +244,7 @@ export function Pipeline4View({
               type="text"
               value={yearLabel}
               onChange={(e) => onYearChange(e.target.value)}
+              placeholder="السنة"
               className="w-full px-3 py-1.5 text-sm font-bold text-center bg-slate-50 border border-slate-200 rounded-lg"
             />
           </div>
@@ -250,20 +282,20 @@ export function Pipeline4View({
             onClick={() =>
               onAddEmployee({
                 id: `emp-${Date.now()}`,
-                branch: branchFilter === 'all' ? (p4.branchGroups[0]?.branch ?? 'الخرطوم المقرن') : branchFilter,
+                branch: branchFilter === 'all' ? (p4.branchGroups[0]?.branch ?? 'عام') : branchFilter,
                 name: 'موظف جديد',
-                grade: 'الدرجة الرابعة',
-                basic: 200000,
-                hospitality: 20000,
-                housing: 40000,
-                professional: 30000,
-                mileage: 15000,
-                costOfLiving: 40000,
-                expenses: 10000,
-                childrenAllowance: 6000,
-                familyAllowance: 12000,
+                grade: '',
+                basic: 0,
+                hospitality: 0,
+                housing: 0,
+                professional: 0,
+                mileage: 0,
+                costOfLiving: 0,
+                expenses: 0,
+                childrenAllowance: 0,
+                familyAllowance: 0,
                 extraAllowances: 0,
-                annualBonus: 50000,
+                annualBonus: 0,
               })
             }
             className="px-3 py-1.5 rounded-lg border border-slate-200 text-[#0B1F3A] text-xs font-bold hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
@@ -343,26 +375,28 @@ export function Pipeline4View({
       </div>
 
       {/* Audit Check Banner */}
-      <div
-        className={`rounded-xl px-4 py-3 text-xs font-bold flex flex-wrap items-center justify-between gap-2 border ${
-          p4.auditIssues.length === 0 && !p4.grandTotals.hasRoundingVariance
-            ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
-            : 'bg-[#FFFBEB] text-[#B45309] border-amber-200'
-        }`}
-      >
-        <span className="flex items-center gap-2">
-          {p4.auditIssues.length === 0 && !p4.grandTotals.hasRoundingVariance ? (
-            <CheckCircle2 className="w-4 h-4" />
-          ) : (
-            <AlertTriangle className="w-4 h-4" />
-          )}
-          فحص التطابق الأفقي والعمودي: فرق التقريب ={' '}
-          <span dir="ltr" className="font-mono">{p4.grandTotals.horizontalVerticalDiff}</span> {COMPANY_INFO.currency}
-        </span>
-        <span>
-          الملاحظات الشاذة: {p4.auditIssues.length}
-        </span>
-      </div>
+      {hasEmployees && (
+        <div
+          className={`rounded-xl px-4 py-3 text-xs font-bold flex flex-wrap items-center justify-between gap-2 border ${
+            p4.auditIssues.length === 0 && !p4.grandTotals.hasRoundingVariance
+              ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200'
+              : 'bg-[#FFFBEB] text-[#B45309] border-amber-200'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {p4.auditIssues.length === 0 && !p4.grandTotals.hasRoundingVariance ? (
+              <CheckCircle2 className="w-4 h-4" />
+            ) : (
+              <AlertTriangle className="w-4 h-4" />
+            )}
+            فحص التطابق الأفقي والعمودي: فرق التقريب ={' '}
+            <span dir="ltr" className="font-mono">{p4.grandTotals.horizontalVerticalDiff}</span> {COMPANY_INFO.currency}
+          </span>
+          <span>
+            الملاحظات الشاذة: {p4.auditIssues.length}
+          </span>
+        </div>
+      )}
 
       {/* Full 19-Column Mandatory Payroll Table */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -398,15 +432,23 @@ export function Pipeline4View({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {visibleGroups.map((bg) => (
-                <BranchSection
-                  key={bg.branch}
-                  group={bg}
-                  customColumns={settings.customColumns}
-                  onUpdateEmployee={onUpdateEmployee}
-                  onDeleteEmployee={onDeleteEmployee}
-                />
-              ))}
+              {visibleGroups.length === 0 ? (
+                <tr>
+                  <td colSpan={20 + settings.customColumns.length} className="px-4 py-10 text-center text-xs text-slate-500">
+                    لا توجد بيانات مرتبات مرفوعة بعد. ارفع ملف المرتبات (Excel/CSV) ليتم تطبيق النسبة وتوليد الجداول وحفظها تلقائياً.
+                  </td>
+                </tr>
+              ) : (
+                visibleGroups.map((bg) => (
+                  <BranchSection
+                    key={bg.branch}
+                    group={bg}
+                    customColumns={settings.customColumns}
+                    onUpdateEmployee={onUpdateEmployee}
+                    onDeleteEmployee={onDeleteEmployee}
+                  />
+                ))
+              )}
 
               {/* Grand Total Row */}
               <tr className="bg-[#0B1F3A] text-white font-extrabold">
@@ -464,18 +506,26 @@ export function Pipeline4View({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {p4.humanCapitalTable.map((hc) => (
-                <tr key={hc.branch} className="hover:bg-slate-50">
-                  <td className="px-3 py-2 font-bold text-[#0B1F3A]">{hc.branch}</td>
-                  <td className="px-3 py-2 text-center tabular-nums">{hc.employeeCount}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.monthlyPayroll)}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.annualPayroll)}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.clothingAllowance)}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.annualBonus)}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono font-extrabold text-[#047857]">{fmt(hc.comprehensiveAnnualCost)}</td>
-                  <td dir="ltr" className="px-3 py-2 text-left font-mono text-slate-600">{hc.sharePercent.toFixed(1)}%</td>
+              {p4.humanCapitalTable.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-6 text-center text-xs text-slate-500">
+                    سيظهر ملخص العنصر البشري هنا تلقائياً فور رفع ملف المرتبات.
+                  </td>
                 </tr>
-              ))}
+              ) : (
+                p4.humanCapitalTable.map((hc) => (
+                  <tr key={hc.branch} className="hover:bg-slate-50">
+                    <td className="px-3 py-2 font-bold text-[#0B1F3A]">{hc.branch}</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{hc.employeeCount}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.monthlyPayroll)}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.annualPayroll)}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.clothingAllowance)}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono">{fmt(hc.annualBonus)}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono font-extrabold text-[#047857]">{fmt(hc.comprehensiveAnnualCost)}</td>
+                    <td dir="ltr" className="px-3 py-2 text-left font-mono text-slate-600">{hc.sharePercent.toFixed(1)}%</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -420,3 +420,23 @@ export interface AssistantMessage {
   error?: boolean;
   actionsExecuted?: string[];
 }
+
+export const EMPTY_PAYROLL_SETTINGS: PayrollSettings = {
+  ratePercent: 0,
+  applyScope: 'basic_and_linked',
+  clothingMonths: 0,
+  scaleLinkedAllowances: true,
+  customColumns: [],
+};
+
+export const EMPTY_BUDGET_SETTINGS: BudgetGrowthSettings = {
+  revenueGrowthPercent: 0,
+  directCostGrowthPercent: 0,
+  adminExpenseGrowthPercent: 0,
+  depreciationGrowthPercent: 0,
+  provisionsGrowthPercent: 0,
+  otherExpenseGrowthPercent: 0,
+  taxZakatRatePercent: 0,
+  capexBudget2027: 0,
+  linkPayrollToPipeline4: true,
+};

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -9,12 +9,14 @@ import {
   LayoutDashboard,
   Menu,
   Receipt,
-  RotateCcw,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
   COMPANY_INFO,
+  EMPTY_BUDGET_SETTINGS,
+  EMPTY_PAYROLL_SETTINGS,
   type ActiveTab,
   type AnalyticalTableReport,
   type AssistantMessage,
@@ -28,14 +30,6 @@ import {
   type PayrollSettings,
   type RawSheetPreview,
 } from './types/finance';
-import {
-  DEFAULT_BUDGET_SETTINGS,
-  DEFAULT_PAYROLL_SETTINGS,
-  SAMPLE_BALANCE_LINES,
-  SAMPLE_INCOME_LINES,
-  SAMPLE_OPENING_ACCUM_DEPR,
-  SAMPLE_PAYROLL_EMPLOYEES,
-} from './data/srdcSampleData';
 import {
   computePipeline1,
   computePipeline2,
@@ -56,6 +50,26 @@ import {
   exportPipeline4Excel,
   exportPipeline5Excel,
 } from './utils/excelExport';
+import {
+  exportAllAnalyticalReportsPdf,
+  exportPipeline1Pdf,
+  exportPipeline2Pdf,
+  exportPipeline3Pdf,
+  exportPipeline4Pdf,
+} from './utils/pdfExport';
+import {
+  clearAllStoredData,
+  deleteUploadedFile,
+  downloadUploadedFile,
+  listUploadedFiles,
+  loadWorkspace,
+  purgeLegacySampleStorage,
+  saveUploadedFile,
+  saveWorkspace,
+  type SavedUploadedFileMeta,
+  type UploadPipelineId,
+  type WorkspaceSnapshot,
+} from './utils/storageEngine';
 import { CompanyLogo } from './components/CompanyLogo';
 import { HubOverviewView } from './components/HubOverviewView';
 import { Pipeline1View } from './components/Pipeline1View';
@@ -65,38 +79,6 @@ import { Pipeline4View } from './components/Pipeline4View';
 import { Pipeline5View } from './components/Pipeline5View';
 import { GoogleSheetsView } from './components/GoogleSheetsView';
 import { SmartAssistantBar } from './components/SmartAssistantBar';
-
-const STORE = {
-  income: 'srdc_v3_income',
-  balance: 'srdc_v3_balance',
-  payroll: 'srdc_v3_payroll',
-  payrollSettings: 'srdc_v3_payroll_settings',
-  budgetSettings: 'srdc_v3_budget_settings',
-  openingDepr: 'srdc_v3_opening_depr',
-  period: 'srdc_v3_period',
-  targetYear: 'srdc_v3_year',
-  gas: 'srdc_v3_gas',
-};
-
-function readStore<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || parsed === undefined) return fallback;
-    if (Array.isArray(fallback)) {
-      return Array.isArray(parsed) ? (parsed as T) : fallback;
-    }
-    if (typeof fallback === 'object') {
-      return typeof parsed === 'object' && !Array.isArray(parsed)
-        ? ({ ...fallback, ...(parsed as Record<string, unknown>) } as T)
-        : fallback;
-    }
-    return typeof parsed === typeof fallback ? (parsed as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 const NAV_ITEMS: { id: ActiveTab; label: string; badge?: string; icon: typeof LayoutDashboard }[] = [
   { id: 'hub', label: 'لوحة المسارات الخمسة', icon: LayoutDashboard },
@@ -122,76 +104,180 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('hub');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [periodLabel, setPeriodLabel] = useState<string>(() => readStore(STORE.period, 'ديسمبر 2026'));
-  const [targetYear, setTargetYear] = useState<string>(() => readStore(STORE.targetYear, '2027'));
+  const [periodLabel, setPeriodLabel] = useState<string>('');
+  const [targetYear, setTargetYear] = useState<string>('');
 
-  const [incomeLines, setIncomeLines] = useState<IncomeStatementLine[]>(() =>
-    readStore(STORE.income, SAMPLE_INCOME_LINES)
-  );
-  const [balanceLines, setBalanceLines] = useState<BalanceSheetLine[]>(() =>
-    readStore(STORE.balance, SAMPLE_BALANCE_LINES)
-  );
-  const [employees, setEmployees] = useState<PayrollEmployeeRaw[]>(() =>
-    readStore(STORE.payroll, SAMPLE_PAYROLL_EMPLOYEES)
-  );
-  const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(() =>
-    readStore(STORE.payrollSettings, DEFAULT_PAYROLL_SETTINGS)
-  );
-  const [budgetSettings, setBudgetSettings] = useState<BudgetGrowthSettings>(() =>
-    readStore(STORE.budgetSettings, DEFAULT_BUDGET_SETTINGS)
-  );
-  const [openingAccumDepr, setOpeningAccumDepr] = useState<number | null>(() =>
-    readStore(STORE.openingDepr, SAMPLE_OPENING_ACCUM_DEPR)
-  );
-  const [gasConfig, setGasConfig] = useState<GasConfig>(() =>
-    readStore(STORE.gas, { webAppUrl: '' })
-  );
+  const [incomeLines, setIncomeLines] = useState<IncomeStatementLine[]>([]);
+  const [p1OriginalNetProfit, setP1OriginalNetProfit] = useState<number | null>(null);
+  const [balanceLines, setBalanceLines] = useState<BalanceSheetLine[]>([]);
+  const [employees, setEmployees] = useState<PayrollEmployeeRaw[]>([]);
+  const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(EMPTY_PAYROLL_SETTINGS);
+  const [budgetSettings, setBudgetSettings] = useState<BudgetGrowthSettings>(EMPTY_BUDGET_SETTINGS);
+  const [openingAccumDepr, setOpeningAccumDepr] = useState<number | null>(null);
+  const [gasConfig, setGasConfig] = useState<GasConfig>({ webAppUrl: '' });
 
-  // Raw upload previews & cleaning statistics for Side-by-Side Comparison
+  // Raw upload previews & cleaning statistics for Side-by-Side Comparison (persisted in IndexedDB)
   const [p1Raw, setP1Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
   const [p2Raw, setP2Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
   const [p4Raw, setP4Raw] = useState<{ sheets: RawSheetPreview[]; stats: IngestionStats } | null>(null);
   const [p5Stats, setP5Stats] = useState<IngestionStats | undefined>(undefined);
   const [uploadedReports, setUploadedReports] = useState<AnalyticalTableReport[]>([]);
   const [customReports, setCustomReports] = useState<AnalyticalTableReport[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<SavedUploadedFileMeta[]>([]);
 
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [assistantLoading, setAssistantLoading] = useState(false);
   const [isTestingGas, setIsTestingGas] = useState(false);
   const [isSyncingGas, setIsSyncingGas] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
-  // Persist user edits automatically
+  const [hydrated, setHydrated] = useState(false);
+  const isClearingRef = useRef(false);
+
+  // Lock background page scroll completely while mobile sidebar drawer is open
+  // (works on Android Chrome, iOS Safari, and desktop wheel/touchpad)
   useEffect(() => {
-    try { localStorage.setItem(STORE.income, JSON.stringify(incomeLines)); } catch { /* ignore */ }
-  }, [incomeLines]);
+    if (!mobileMenuOpen) return;
+    if (window.matchMedia('(min-width: 1024px)').matches) return;
+
+    const html = document.documentElement;
+    const body = document.body;
+    const scrollY = window.scrollY;
+
+    const prevBodyPosition = body.style.position;
+    const prevBodyTop = body.style.top;
+    const prevBodyLeft = body.style.left;
+    const prevBodyRight = body.style.right;
+    const prevBodyWidth = body.style.width;
+    const prevBodyOverflow = body.style.overflow;
+    const prevHtmlOverflow = html.style.overflow;
+
+    html.classList.add('mobile-drawer-open');
+    body.classList.add('mobile-drawer-open');
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = `-${scrollY}px`;
+    body.style.left = '0';
+    body.style.right = '0';
+    body.style.width = '100%';
+
+    const handleResize = () => {
+      if (window.matchMedia('(min-width: 1024px)').matches) {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      html.classList.remove('mobile-drawer-open');
+      body.classList.remove('mobile-drawer-open');
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      body.style.position = prevBodyPosition;
+      body.style.top = prevBodyTop;
+      body.style.left = prevBodyLeft;
+      body.style.right = prevBodyRight;
+      body.style.width = prevBodyWidth;
+      window.scrollTo(0, scrollY);
+    };
+  }, [mobileMenuOpen]);
+
+  // One-time cleanup of legacy cached demo data + hydrate user's real saved workspace from IndexedDB
   useEffect(() => {
-    try { localStorage.setItem(STORE.balance, JSON.stringify(balanceLines)); } catch { /* ignore */ }
-  }, [balanceLines]);
+    let active = true;
+    (async () => {
+      purgeLegacySampleStorage();
+      const [snapshot, filesMeta] = await Promise.all([
+        loadWorkspace(),
+        listUploadedFiles(),
+      ]);
+      if (!active) return;
+      if (snapshot) {
+        setPeriodLabel(snapshot.periodLabel);
+        setTargetYear(snapshot.targetYear);
+        setIncomeLines(snapshot.incomeLines);
+        setP1OriginalNetProfit(snapshot.p1OriginalNetProfit);
+        setBalanceLines(snapshot.balanceLines);
+        setEmployees(snapshot.employees);
+        setPayrollSettings({ ...EMPTY_PAYROLL_SETTINGS, ...snapshot.payrollSettings });
+        setBudgetSettings({ ...EMPTY_BUDGET_SETTINGS, ...snapshot.budgetSettings });
+        setOpeningAccumDepr(snapshot.openingAccumDepr);
+        setGasConfig(snapshot.gasConfig);
+        setP1Raw(snapshot.p1Raw);
+        setP2Raw(snapshot.p2Raw);
+        setP4Raw(snapshot.p4Raw);
+        setP5Stats(snapshot.p5Stats ?? undefined);
+        setUploadedReports(snapshot.uploadedReports);
+        setCustomReports(snapshot.customReports);
+        setMessages(snapshot.messages);
+      }
+      setUploadedFiles(filesMeta);
+      setHydrated(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const buildSnapshot = (overrides?: Partial<WorkspaceSnapshot>): WorkspaceSnapshot => ({
+    periodLabel,
+    targetYear,
+    incomeLines,
+    p1OriginalNetProfit,
+    balanceLines,
+    employees,
+    payrollSettings,
+    budgetSettings,
+    openingAccumDepr,
+    gasConfig,
+    p1Raw,
+    p2Raw,
+    p4Raw,
+    p5Stats: p5Stats ?? null,
+    uploadedReports,
+    customReports,
+    messages,
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  // Persist every change automatically to IndexedDB (only AFTER hydration completes)
   useEffect(() => {
-    try { localStorage.setItem(STORE.payroll, JSON.stringify(employees)); } catch { /* ignore */ }
-  }, [employees]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.payrollSettings, JSON.stringify(payrollSettings)); } catch { /* ignore */ }
-  }, [payrollSettings]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.budgetSettings, JSON.stringify(budgetSettings)); } catch { /* ignore */ }
-  }, [budgetSettings]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.openingDepr, JSON.stringify(openingAccumDepr)); } catch { /* ignore */ }
-  }, [openingAccumDepr]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.period, JSON.stringify(periodLabel)); } catch { /* ignore */ }
-  }, [periodLabel]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.targetYear, JSON.stringify(targetYear)); } catch { /* ignore */ }
-  }, [targetYear]);
-  useEffect(() => {
-    try { localStorage.setItem(STORE.gas, JSON.stringify(gasConfig)); } catch { /* ignore */ }
-  }, [gasConfig]);
+    if (!hydrated || isClearingRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveWorkspace(buildSnapshot());
+    }, 120);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hydrated,
+    periodLabel,
+    targetYear,
+    incomeLines,
+    p1OriginalNetProfit,
+    balanceLines,
+    employees,
+    payrollSettings,
+    budgetSettings,
+    openingAccumDepr,
+    gasConfig,
+    p1Raw,
+    p2Raw,
+    p4Raw,
+    p5Stats,
+    uploadedReports,
+    customReports,
+    messages,
+  ]);
 
   // Live reactive computation across ALL 5 pipelines!
-  const p1 = useMemo(() => computePipeline1(incomeLines), [incomeLines]);
+  const p1 = useMemo(
+    () => computePipeline1(incomeLines, p1OriginalNetProfit ?? undefined),
+    [incomeLines, p1OriginalNetProfit]
+  );
   const p2 = useMemo(() => computePipeline2(balanceLines), [balanceLines]);
   const p4 = useMemo(
     () => computePipeline4(employees, payrollSettings),
@@ -213,13 +299,50 @@ export default function App() {
     }, 4500);
   };
 
-  // Upload handlers for real Excel / CSV files
+  const archiveUploadedFile = async (
+    file: File,
+    rawBuffer: ArrayBuffer,
+    pipeline: UploadPipelineId,
+    stats: IngestionStats,
+    summary: string
+  ): Promise<boolean> => {
+    const record = {
+      id: `file-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      pipeline,
+      fileName: file.name,
+      fileSize: file.size || rawBuffer.byteLength,
+      mimeType: file.type || 'application/octet-stream',
+      uploadedAt: new Date().toLocaleString('ar-SD'),
+      summary,
+      stats,
+      data: rawBuffer,
+    };
+    const saved = await saveUploadedFile(record);
+    if (saved) {
+      const filesMeta = await listUploadedFiles();
+      setUploadedFiles(filesMeta);
+    }
+    return saved;
+  };
+
+  // Upload handlers for real Excel / CSV files — immediately saves raw file + extracted outputs to IndexedDB
   const handleUploadP1 = async (file: File) => {
     try {
+      const rawBuffer = await file.arrayBuffer();
       const res = await ingestIncomeStatementFile(file);
+      const nextRaw = { sheets: res.rawSheets, stats: res.stats };
       setIncomeLines(res.lines);
-      setP1Raw({ sheets: res.rawSheets, stats: res.stats });
-      notify(`تم استيراد وتنظيف قائمة الدخل (${res.lines.length} بند) وتحويلها إلى راجعة شهرية.`);
+      setP1OriginalNetProfit(null);
+      setP1Raw(nextRaw);
+      const [fileSaved, wsSaved] = await Promise.all([
+        archiveUploadedFile(file, rawBuffer, 'pipeline1', res.stats, `${res.lines.length} بند قائمة دخل`),
+        saveWorkspace(buildSnapshot({ incomeLines: res.lines, p1OriginalNetProfit: null, p1Raw: nextRaw })),
+      ]);
+      if (fileSaved && wsSaved) {
+        notify(`تم استيراد وحفظ «${file.name}» (${res.lines.length} بند) وتحويله إلى راجعة شهرية.`);
+      } else {
+        notify(`تم استيراد قائمة الدخل (${res.lines.length} بند).`);
+      }
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'تعذر قراءة ملف قائمة الدخل.', true);
     }
@@ -227,10 +350,20 @@ export default function App() {
 
   const handleUploadP2 = async (file: File) => {
     try {
+      const rawBuffer = await file.arrayBuffer();
       const res = await ingestBalanceSheetFile(file);
+      const nextRaw = { sheets: res.rawSheets, stats: res.stats };
       setBalanceLines(res.lines);
-      setP2Raw({ sheets: res.rawSheets, stats: res.stats });
-      notify(`تم استيراد وتنظيف الميزانية العمومية (${res.lines.length} بند) وفحص التوازن.`);
+      setP2Raw(nextRaw);
+      const [fileSaved, wsSaved] = await Promise.all([
+        archiveUploadedFile(file, rawBuffer, 'pipeline2', res.stats, `${res.lines.length} بند مركز مالي`),
+        saveWorkspace(buildSnapshot({ balanceLines: res.lines, p2Raw: nextRaw })),
+      ]);
+      if (fileSaved && wsSaved) {
+        notify(`تم استيراد وحفظ «${file.name}» (${res.lines.length} بند) وفحص التوازن.`);
+      } else {
+        notify(`تم استيراد الميزانية العمومية (${res.lines.length} بند).`);
+      }
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'تعذر قراءة ملف الميزانية العمومية.', true);
     }
@@ -238,10 +371,20 @@ export default function App() {
 
   const handleUploadP4 = async (file: File) => {
     try {
+      const rawBuffer = await file.arrayBuffer();
       const res = await ingestPayrollFile(file);
+      const nextRaw = { sheets: res.rawSheets, stats: res.stats };
       setEmployees(res.employees);
-      setP4Raw({ sheets: res.rawSheets, stats: res.stats });
-      notify(`تم استيراد وتنظيف جداول المرتبات (${res.employees.length} موظف) وإعادة الحساب.`);
+      setP4Raw(nextRaw);
+      const [fileSaved, wsSaved] = await Promise.all([
+        archiveUploadedFile(file, rawBuffer, 'pipeline4', res.stats, `${res.employees.length} موظف`),
+        saveWorkspace(buildSnapshot({ employees: res.employees, p4Raw: nextRaw })),
+      ]);
+      if (fileSaved && wsSaved) {
+        notify(`تم استيراد وحفظ «${file.name}» (${res.employees.length} موظف) وإعادة الحساب.`);
+      } else {
+        notify(`تم استيراد جداول المرتبات (${res.employees.length} موظف).`);
+      }
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'تعذر قراءة ملف المرتبات.', true);
     }
@@ -249,29 +392,84 @@ export default function App() {
 
   const handleUploadP5 = async (file: File) => {
     try {
+      const rawBuffer = await file.arrayBuffer();
       const res = await ingestBudgetAndAnalyzeFile(file);
-      setUploadedReports(res.reports);
+      // Append newly analyzed tables so previously uploaded analytical files stay saved too!
+      const mergedReports = [...res.reports, ...uploadedReports];
+      setUploadedReports(mergedReports);
       setP5Stats(res.stats);
-      notify(`تم تحليل «${file.name}» وتوليد ${res.reports.length} تقريراً تحليلياً منفصلاً جاهزاً للتصدير Excel أو PDF.`);
+      const [fileSaved, wsSaved] = await Promise.all([
+        archiveUploadedFile(file, rawBuffer, 'pipeline5', res.stats, `${res.reports.length} تقرير تحليلي`),
+        saveWorkspace(buildSnapshot({ uploadedReports: mergedReports, p5Stats: res.stats })),
+      ]);
+      if (fileSaved && wsSaved) {
+        notify(`تم تحليل وحفظ «${file.name}» وتوليد ${res.reports.length} تقريراً تحليلياً جاهزاً للتصدير.`);
+      } else {
+        notify(`تم تحليل «${file.name}» وتوليد ${res.reports.length} تقريراً تحليلياً.`);
+      }
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'تعذر قراءة وتحليل الملف المرفوع.', true);
     }
   };
 
-  const handleRestoreSample = () => {
-    setIncomeLines(SAMPLE_INCOME_LINES);
-    setBalanceLines(SAMPLE_BALANCE_LINES);
-    setEmployees(SAMPLE_PAYROLL_EMPLOYEES);
-    setPayrollSettings(DEFAULT_PAYROLL_SETTINGS);
-    setBudgetSettings(DEFAULT_BUDGET_SETTINGS);
-    setOpeningAccumDepr(SAMPLE_OPENING_ACCUM_DEPR);
+  const handleDownloadSavedFile = async (id: string) => {
+    try {
+      const ok = await downloadUploadedFile(id);
+      if (ok) {
+        notify('تم تنزيل الملف الأصلي المحفوظ.');
+      } else {
+        notify('تعذر العثور على الملف في التخزين المحلي.', true);
+      }
+    } catch {
+      notify('تعذر تنزيل الملف.', true);
+    }
+  };
+
+  const handleDeleteSavedFile = async (id: string) => {
+    try {
+      const ok = await deleteUploadedFile(id);
+      if (ok) {
+        const filesMeta = await listUploadedFiles();
+        setUploadedFiles(filesMeta);
+        notify('تم حذف الملف من الأرشيف المحلي.');
+      } else {
+        notify('تعذر حذف الملف.', true);
+      }
+    } catch {
+      notify('تعذر حذف الملف.', true);
+    }
+  };
+
+  const handleClearAllData = async () => {
+    if (!confirmClearAll) {
+      setConfirmClearAll(true);
+      window.setTimeout(() => setConfirmClearAll(false), 5000);
+      return;
+    }
+    isClearingRef.current = true;
+    setConfirmClearAll(false);
+    await clearAllStoredData();
+    setPeriodLabel('');
+    setTargetYear('');
+    setIncomeLines([]);
+    setP1OriginalNetProfit(null);
+    setBalanceLines([]);
+    setEmployees([]);
+    setPayrollSettings(EMPTY_PAYROLL_SETTINGS);
+    setBudgetSettings(EMPTY_BUDGET_SETTINGS);
+    setOpeningAccumDepr(null);
     setP1Raw(null);
     setP2Raw(null);
     setP4Raw(null);
     setP5Stats(undefined);
     setUploadedReports([]);
     setCustomReports([]);
-    notify('تمت استعادة البيانات التجريبية المطابقة لهيكل شركة التنمية الريفية السودانية.');
+    setUploadedFiles([]);
+    setMessages([]);
+    window.setTimeout(() => {
+      isClearingRef.current = false;
+    }, 200);
+    notify('تم مسح جميع الملفات والبيانات والنتائج المحفوظة بالكامل — النظام الآن فارغ تماماً.');
   };
 
   const handleSyncProfitToBalance = () => {
@@ -613,9 +811,9 @@ export default function App() {
                 ...prev,
                 {
                   id: `emp-ai-${Date.now()}`,
-                  branch: typeof p.branch === 'string' ? p.branch : 'الخرطوم المقرن',
+                  branch: typeof p.branch === 'string' && p.branch.trim() ? p.branch : 'عام',
                   name: p.name as string,
-                  grade: typeof p.grade === 'string' ? p.grade : 'الدرجة الرابعة',
+                  grade: typeof p.grade === 'string' ? p.grade : '',
                   basic: p.basic as number,
                   hospitality: typeof p.hospitality === 'number' ? p.hospitality : 0,
                   housing: typeof p.housing === 'number' ? p.housing : 0,
@@ -683,16 +881,68 @@ export default function App() {
           }
           case 'export_excel': {
             const pipe = Number(p.pipeline);
-            if (pipe === 1) { await exportPipeline1Excel(p1, periodLabel); executed.push('تصدير راجعة قائمة الدخل (Excel)'); }
-            else if (pipe === 2) { await exportPipeline2Excel(p2, periodLabel); executed.push('تصدير راجعة المركز المالي (Excel)'); }
-            else if (pipe === 3) { await exportPipeline3Excel(p1, p2, p3, periodLabel); executed.push('تصدير الرواجع الشاملة (Excel)'); }
-            else if (pipe === 4) { await exportPipeline4Excel(p4, payrollSettings, targetYear); executed.push(`تصدير مرتبات ${targetYear} (Excel)`); }
-            else if (pipe === 5) { await exportPipeline5Excel(p1, p2, p4, p5, payrollSettings, budgetSettings, targetYear); executed.push(`تصدير موازنة ${targetYear} (Excel)`); }
+            if (pipe === 1) {
+              if (p1.lines.length === 0) { notify('لا توجد بيانات قائمة دخل للتصدير بعد.', true); break; }
+              await exportPipeline1Excel(p1, periodLabel);
+              executed.push('تصدير راجعة قائمة الدخل (Excel)');
+            } else if (pipe === 2) {
+              if (p2.lines.length === 0) { notify('لا توجد بيانات ميزانية للتصدير بعد.', true); break; }
+              await exportPipeline2Excel(p2, periodLabel);
+              executed.push('تصدير راجعة المركز المالي (Excel)');
+            } else if (pipe === 3) {
+              if (p1.lines.length === 0 && p2.lines.length === 0) { notify('لا توجد قوائم مالية للتصدير بعد.', true); break; }
+              await exportPipeline3Excel(p1, p2, p3, periodLabel);
+              executed.push('تصدير الرواجع الشاملة (Excel)');
+            } else if (pipe === 4) {
+              if (p4.grandTotals.employeeCount === 0) { notify('لا توجد بيانات مرتبات للتصدير بعد.', true); break; }
+              await exportPipeline4Excel(p4, payrollSettings, targetYear);
+              executed.push(`تصدير مرتبات ${targetYear} (Excel)`);
+            } else if (pipe === 5) {
+              const hasB = p1.lines.length > 0 || p4.grandTotals.employeeCount > 0 || budgetSettings.capexBudget2027 > 0;
+              if (!hasB) { notify('لا توجد بيانات موازنة للتصدير بعد.', true); break; }
+              await exportPipeline5Excel(p1, p2, p4, p5, payrollSettings, budgetSettings, targetYear);
+              executed.push(`تصدير موازنة ${targetYear} (Excel)`);
+            }
             break;
           }
           case 'print_pdf': {
-            window.setTimeout(() => window.print(), 250);
-            executed.push('فتح معاينة الطباعة / حفظ PDF');
+            const pipe = Number(p.pipeline) || (activeTab.startsWith('pipeline') ? Number(activeTab.replace('pipeline', '')) : 0);
+            if (pipe === 1 && p1.lines.length > 0) {
+              await exportPipeline1Pdf(p1, periodLabel);
+              executed.push('تصدير راجعة قائمة الدخل (PDF)');
+            } else if (pipe === 2 && p2.lines.length > 0) {
+              await exportPipeline2Pdf(p2, periodLabel);
+              executed.push('تصدير راجعة المركز المالي (PDF)');
+            } else if (pipe === 3 && (p1.lines.length > 0 || p2.lines.length > 0)) {
+              await exportPipeline3Pdf(p1, p2, p3, periodLabel);
+              executed.push('تصدير الرواجع الشاملة (PDF)');
+            } else if (pipe === 4 && p4.grandTotals.employeeCount > 0) {
+              await exportPipeline4Pdf(p4, payrollSettings, targetYear);
+              executed.push(`تصدير مرتبات ${targetYear} (PDF)`);
+            } else if (pipe === 5) {
+              const hasB = p1.lines.length > 0 || p4.grandTotals.employeeCount > 0 || budgetSettings.capexBudget2027 > 0;
+              const reps = [...uploadedReports, ...customReports, ...p5.reports];
+              if (hasB || reps.length > 0) {
+                await exportAllAnalyticalReportsPdf(reps, p5, budgetSettings, targetYear, hasB);
+                executed.push('تصدير الموازنة والتقارير التحليلية (PDF)');
+              } else {
+                notify('لا توجد بيانات لتصديرها إلى PDF بعد.', true);
+              }
+            } else if (p1.lines.length > 0 && p2.lines.length > 0) {
+              await exportPipeline3Pdf(p1, p2, p3, periodLabel);
+              executed.push('تصدير الرواجع الشاملة (PDF)');
+            } else if (p1.lines.length > 0) {
+              await exportPipeline1Pdf(p1, periodLabel);
+              executed.push('تصدير راجعة قائمة الدخل (PDF)');
+            } else if (p2.lines.length > 0) {
+              await exportPipeline2Pdf(p2, periodLabel);
+              executed.push('تصدير راجعة المركز المالي (PDF)');
+            } else if (p4.grandTotals.employeeCount > 0) {
+              await exportPipeline4Pdf(p4, payrollSettings, targetYear);
+              executed.push(`تصدير مرتبات ${targetYear} (PDF)`);
+            } else {
+              notify('لا توجد بيانات مرفوعة لتصديرها إلى PDF بعد.', true);
+            }
             break;
           }
           case 'create_custom_report': {
@@ -755,96 +1005,113 @@ export default function App() {
     <div className="min-h-screen flex bg-[#F4F6F9] text-[#0B1F3A]">
       {mobileMenuOpen && (
         <div
-          className="no-print fixed inset-0 z-40 bg-black/45 lg:hidden"
+          className="no-print fixed inset-0 z-40 bg-black/45 lg:hidden touch-none overscroll-none"
           onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
         />
       )}
 
       {/* Navy Corporate Sidebar */}
       <aside
-        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-64 shrink-0 bg-[#0B1F3A] text-white flex flex-col justify-between transition-transform duration-200 ${
-          mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-dvh max-h-dvh w-64 shrink-0 bg-[#0B1F3A] text-white flex flex-col overflow-hidden overscroll-contain transition-transform duration-200 ${
+          mobileMenuOpen
+            ? 'translate-x-0 pointer-events-auto'
+            : 'translate-x-full pointer-events-none lg:translate-x-0 lg:pointer-events-auto'
         }`}
       >
-        <div className="overflow-y-auto">
-          <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CompanyLogo size={42} className="border-[#C89B3C]/60" />
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-extrabold leading-snug text-white">
-                  {COMPANY_INFO.nameAr}
-                </div>
-                <div
-                  dir="ltr"
-                  className="text-[9.5px] font-medium text-[#C89B3C] tracking-wide leading-tight mt-0.5 text-right break-words"
-                >
-                  {COMPANY_INFO.nameEn}
-                </div>
+        <div className="shrink-0 p-4 border-b border-white/10 flex items-center justify-between gap-2 touch-none overscroll-none">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CompanyLogo size={42} className="border-[#C89B3C]/60" />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-extrabold leading-snug text-white">
+                {COMPANY_INFO.nameAr}
+              </div>
+              <div
+                dir="ltr"
+                className="text-[9.5px] font-medium text-[#C89B3C] tracking-wide leading-tight mt-0.5 text-right break-words"
+              >
+                {COMPANY_INFO.nameEn}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1 text-white/70 hover:text-white cursor-pointer"
-              aria-label="إغلاق القائمة"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
-
-          <nav className="p-2.5 space-y-1">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[#122E53] text-white border-r-4 border-[#C89B3C]'
-                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#C89B3C]' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.badge && (
-                    <span className="w-5 h-5 rounded bg-white/10 text-[10px] font-bold text-[#C89B3C] flex items-center justify-center shrink-0">
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-1 text-white/70 hover:text-white cursor-pointer"
+            aria-label="إغلاق القائمة"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        <div className="p-3.5 border-t border-white/10 space-y-2.5 text-xs">
+        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-2.5 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#122E53] text-white border-r-4 border-[#C89B3C]'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#C89B3C]' : 'text-slate-400'}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge && (
+                  <span className="w-5 h-5 rounded bg-white/10 text-[10px] font-bold text-[#C89B3C] flex items-center justify-center shrink-0">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="shrink-0 p-3.5 border-t border-white/10 space-y-2.5 text-xs touch-none overscroll-none">
           <div className="flex items-center justify-between text-slate-300">
             <span>التوازن المالي:</span>
-            <span className={`font-bold ${p2.isBalanced ? 'text-[#34D399]' : 'text-red-300'}`}>
-              {p2.isBalanced ? 'متوازن' : 'غير متوازن'}
+            <span
+              className={`font-bold ${
+                balanceLines.length === 0
+                  ? 'text-slate-400'
+                  : p2.isBalanced
+                    ? 'text-[#34D399]'
+                    : 'text-red-300'
+              }`}
+            >
+              {balanceLines.length === 0
+                ? 'فارغ'
+                : p2.isBalanced
+                  ? 'متوازن'
+                  : 'غير متوازن'}
             </span>
           </div>
           <div className="flex items-center justify-between text-slate-300">
-            <span>نسبة الزيادة الحالية:</span>
+            <span>الملفات المحفوظة:</span>
             <span dir="ltr" className="font-mono font-bold text-[#C89B3C]">
-              {payrollSettings.ratePercent}%
+              {uploadedFiles.length}
             </span>
           </div>
           <button
             type="button"
-            onClick={handleRestoreSample}
-            className="w-full py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+            onClick={() => void handleClearAllData()}
+            className={`w-full py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer font-bold transition-colors ${
+              confirmClearAll
+                ? 'bg-[#DC2626] hover:bg-red-700 text-white'
+                : 'bg-white/5 hover:bg-white/10 text-slate-200'
+            }`}
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>استعادة البيانات التجريبية</span>
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{confirmClearAll ? 'تأكيد المسح النهائي؟' : 'مسح جميع الملفات والبيانات'}</span>
           </button>
         </div>
       </aside>
@@ -870,7 +1137,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-[#0B1F3A] whitespace-nowrap">
-              الفترة: {periodLabel}
+              {periodLabel ? `الفترة: ${periodLabel}` : 'الفترة: غير محددة'}
             </span>
             <button
               type="button"
@@ -909,6 +1176,10 @@ export default function App() {
               p5={p5}
               ratePercent={payrollSettings.ratePercent}
               targetYear={targetYear}
+              uploadedFiles={uploadedFiles}
+              uploadedReportsCount={uploadedReports.length + customReports.length}
+              onDownloadSavedFile={(id) => void handleDownloadSavedFile(id)}
+              onDeleteSavedFile={(id) => void handleDeleteSavedFile(id)}
               onNavigate={setActiveTab}
             />
           )}

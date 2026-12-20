@@ -26,6 +26,12 @@
     overflow-x: hidden;
   }
 
+  html.mobile-drawer-open,
+  body.mobile-drawer-open {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+  }
+
   button,
   a,
   select,

@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   CheckCircle2,
+  FileDown,
   FileSpreadsheet,
   GitMerge,
-  Printer,
+  Loader2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -13,6 +15,7 @@ import {
 } from '../types/finance';
 import { PrintHeader } from './PrintHeader';
 import { exportPipeline3Excel } from '../utils/excelExport';
+import { exportPipeline3Pdf } from '../utils/pdfExport';
 
 interface Pipeline3ViewProps {
   p1: Pipeline1Output;
@@ -39,12 +42,39 @@ export function Pipeline3View({
   onSyncPayrollToIncome,
   onNotify,
 }: Pipeline3ViewProps) {
+  const hasData = p1.lines.length > 0 || p2.lines.length > 0;
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
   const handleExport = async () => {
+    if (!hasData) {
+      onNotify('لا توجد قوائم مالية مرفوعة للتصدير بعد. ارفع ملف قائمة الدخل أو الميزانية أولاً.', true);
+      return;
+    }
+    setExportingExcel(true);
     try {
-      await exportPipeline3Excel(p1, p2, p3, periodLabel);
-      onNotify('تم تصدير ملف الرواجع الشامل للبنك المركزي (4 أوراق مترابطة) بنجاح.');
+      await exportPipeline3Excel(p1, p2, p3, periodLabel || 'الفترة الحالية');
+      onNotify('تم تصدير ملف الرواجع الشامل للبنك المركزي كملف Excel بنجاح.');
     } catch {
       onNotify('تعذر تصدير ملف Excel.', true);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!hasData) {
+      onNotify('لا توجد قوائم مالية مرفوعة لتصديرها إلى PDF. ارفع ملف قائمة الدخل أو الميزانية أولاً.', true);
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      await exportPipeline3Pdf(p1, p2, p3, periodLabel || 'الفترة الحالية');
+      onNotify('تم تصدير ملف الرواجع الشامل وتقرير المطابقة كملف PDF بنجاح.');
+    } catch {
+      onNotify('تعذر إنشاء ملف PDF. حاول مرة أخرى.', true);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -72,19 +102,21 @@ export function Pipeline3View({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={exportingExcel}
             onClick={() => void handleExport()}
-            className="px-3 py-2 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-lg bg-[#059669] text-white text-xs font-bold hover:bg-[#047857] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            تصدير الرواجع الشاملة Excel
+            {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+            {exportingExcel ? 'جارٍ التصدير...' : 'تصدير الرواجع Excel'}
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
-            className="px-3 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] flex items-center gap-1.5 cursor-pointer"
+            disabled={exportingPdf}
+            onClick={() => void handleExportPdf()}
+            className="px-3 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#122E53] disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" />
-            طباعة تقرير المطابقة PDF
+            {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+            {exportingPdf ? 'جارٍ تجهيز PDF...' : 'تصدير PDF'}
           </button>
         </div>
       </div>
@@ -93,18 +125,22 @@ export function Pipeline3View({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div
           className={`rounded-xl p-4 border shadow-sm ${
-            p3.allMatched
-              ? 'bg-[#ECFDF5] border-emerald-300 text-[#047857]'
-              : 'bg-[#FFFBEB] border-amber-300 text-[#B45309]'
+            !hasData
+              ? 'bg-slate-50 border-slate-200 text-slate-600'
+              : p3.allMatched
+                ? 'bg-[#ECFDF5] border-emerald-300 text-[#047857]'
+                : 'bg-[#FFFBEB] border-amber-300 text-[#B45309]'
           }`}
         >
           <div className="text-xs font-semibold">حالة المطابقة الإجمالية</div>
           <div className="mt-1 text-lg font-extrabold flex items-center gap-2">
-            {p3.allMatched ? <CheckCircle2 className="w-5 h-5" /> : <XCircle className="w-5 h-5" />}
+            {hasData && (p3.allMatched ? <CheckCircle2 className="w-5 h-5" /> : <XCircle className="w-5 h-5" />)}
             <span>
-              {p3.allMatched
-                ? 'مطابقة كاملة 100%'
-                : `${p3.matchedCount} مطابق / ${p3.unmatchedCount} يحتاج تسوية`}
+              {!hasData
+                ? 'بانتظار رفع الملفات'
+                : p3.allMatched
+                  ? 'مطابقة كاملة 100%'
+                  : `${p3.matchedCount} مطابق / ${p3.unmatchedCount} يحتاج تسوية`}
             </span>
           </div>
         </div>
@@ -126,7 +162,7 @@ export function Pipeline3View({
               const parsed = Number(e.target.value);
               onOpeningAccumDeprChange(Number.isFinite(parsed) ? parsed : null);
             }}
-            placeholder="مثال: 18350000"
+            placeholder="أدخل الرصيد الافتتاحي"
             className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C89B3C]"
           />
         </div>
@@ -166,7 +202,14 @@ export function Pipeline3View({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {p3.checks.map((chk) => (
+              {!hasData ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                    لا توجد بيانات مرفوعة للمطابقة بعد. ارفع ملف قائمة الدخل و/أو الميزانية العمومية لبدء فحص التطابق التلقائي.
+                  </td>
+                </tr>
+              ) : (
+                p3.checks.map((chk) => (
                 <tr key={chk.id} className="hover:bg-slate-50">
                   <td className="px-3 py-3">
                     <div className="font-bold text-[#0B1F3A]">{chk.name}</div>
@@ -204,7 +247,8 @@ export function Pipeline3View({
                     </span>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

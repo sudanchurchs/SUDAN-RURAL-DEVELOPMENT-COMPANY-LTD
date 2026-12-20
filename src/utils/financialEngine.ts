@@ -847,192 +847,206 @@ export function computePipeline5(
   const netProfit2027 = round2(profitBeforeTax2027 - taxZakat2027);
 
   // =====================================================================
-  // Mandatory Separate Arabic Analytical Reports per Table
+  // Separate Arabic Analytical Reports (ONLY for sections with real data)
   // =====================================================================
   const reports: AnalyticalTableReport[] = [];
+  const yearDisplay = targetYearLabel.trim() || 'المستهدفة';
+  const hasIncome = p1.lines.length > 0;
+  const hasBalance = p2.lines.length > 0;
+  const hasPayroll = p4.grandTotals.employeeCount > 0;
 
-  // 1) Total Payroll Report
-  const topBranch = [...p4.humanCapitalTable].sort(
-    (a, b) => b.comprehensiveAnnualCost - a.comprehensiveAnnualCost
-  )[0];
-  const payrollGrowthVsBase = pctChange(
-    p4.grandTotals.monthlyTotal,
-    p4.grandTotals.baseMonthlyTotal
-  );
-  reports.push({
-    id: 'rep-payroll-total',
-    tableTitle: `التقرير التحليلي لجدول المرتبات الكلي (${targetYearLabel})`,
-    scope: 'payroll_total',
-    kpis: [
-      { label: 'عدد الموظفين', value: `${p4.grandTotals.employeeCount} موظف` },
-      { label: 'الإجمالي الشهري', value: `${fmtNum(p4.grandTotals.monthlyTotal)} ج.س` },
-      { label: 'التكلفة السنوية الشاملة', value: `${fmtNum(p4.grandTotals.comprehensiveAnnualCost)} ج.س` },
-      { label: 'أثر نسبة التعديل', value: `${payrollSettings.ratePercent}%` },
-    ],
-    narrative: `تبلغ فاتورة المرتبات الشهرية المحدثة للشركة ${fmtNum(p4.grandTotals.monthlyTotal)} ج.س بإجمالي سنوي شامل قدره ${fmtNum(p4.grandTotals.comprehensiveAnnualCost)} ج.س (شاملاً بدل اللبس بمعدل ${payrollSettings.clothingMonths} شهور والمكافآت السنوية). أدت نسبة التعديل المرنة المطبقة (${payrollSettings.ratePercent}%) إلى تغير فعلي قدره ${payrollGrowthVsBase ?? 0}% في إجمالي المرتب الشهري مقارنة بأساس الموظفين قبل الزيادة.`,
-    topDrivers: topBranch
-      ? [
-          `أعلى فرع تكلفة: ${topBranch.branch} بنسبة ${topBranch.sharePercent}% من إجمالي التكلفة السنوية الشاملة.`,
-          `إجمالي بدل اللبس السنوي: ${fmtNum(p4.grandTotals.clothingAllowance)} ج.س.`,
-          `إجمالي البدلات النسبية (السكن + الضيافة + المهنية + غلاء المعيشة): ${fmtNum(p4.grandTotals.housing + p4.grandTotals.hospitality + p4.grandTotals.professional + p4.grandTotals.costOfLiving)} ج.س شهرياً.`,
-        ]
-      : ['لا توجد بيانات موظفين حالياً.'],
-    auditNotesAndRecommendations: [
-      p4.auditIssues.length === 0
-        ? 'نتيجة التدقيق الآلي: لا توجد أسماء مكررة أو مرتبات أساسية صفرية أو قيم سالبة شاذة.'
-        : `رُصدت ${p4.auditIssues.length} ملاحظة تدقيق في بيانات الموظفين يرجى مراجعتها في المسار الرابع.`,
-      `فحص التطابق الأفقي والعمودي: فرق التقريب = ${p4.grandTotals.horizontalVerticalDiff} ج.س.`,
-    ],
-  });
-
-  // 2) Separate report per branch
-  for (const bg of p4.branchGroups) {
-    const topEmp = [...bg.rows].sort((a, b) => b.monthlyTotal - a.monthlyTotal)[0];
-    const brGrowth = pctChange(bg.totals.monthlyTotal, bg.totals.baseMonthlyTotal);
-    const share =
-      p4.grandTotals.comprehensiveAnnualCost > 0
-        ? round2((bg.totals.comprehensiveAnnualCost / p4.grandTotals.comprehensiveAnnualCost) * 100)
-        : 0;
+  if (hasPayroll) {
+    // 1) Total Payroll Report
+    const topBranch = [...p4.humanCapitalTable].sort(
+      (a, b) => b.comprehensiveAnnualCost - a.comprehensiveAnnualCost
+    )[0];
+    const payrollGrowthVsBase = pctChange(
+      p4.grandTotals.monthlyTotal,
+      p4.grandTotals.baseMonthlyTotal
+    );
     reports.push({
-      id: `rep-branch-${bg.branch}`,
-      tableTitle: `التقرير التحليلي لفرع ${bg.branch} (${targetYearLabel})`,
-      scope: 'branch',
+      id: 'rep-payroll-total',
+      tableTitle: `التقرير التحليلي لجدول المرتبات الكلي (${yearDisplay})`,
+      scope: 'payroll_total',
       kpis: [
-        { label: 'عدد الموظفين', value: `${bg.totals.employeeCount} موظف` },
-        { label: 'الإجمالي الشهري', value: `${fmtNum(bg.totals.monthlyTotal)} ج.س` },
-        { label: 'التكلفة السنوية الشاملة', value: `${fmtNum(bg.totals.comprehensiveAnnualCost)} ج.س` },
-        { label: 'النمو عن الأساس', value: `${brGrowth ?? 0}%` },
+        { label: 'عدد الموظفين', value: `${p4.grandTotals.employeeCount} موظف` },
+        { label: 'الإجمالي الشهري', value: `${fmtNum(p4.grandTotals.monthlyTotal)} ج.س` },
+        { label: 'التكلفة السنوية الشاملة', value: `${fmtNum(p4.grandTotals.comprehensiveAnnualCost)} ج.س` },
+        { label: 'أثر نسبة التعديل', value: `${payrollSettings.ratePercent}%` },
       ],
-      narrative: `يضم فرع «${bg.branch}» عدد ${bg.totals.employeeCount} موظفاً بإجمالي مرتبات شهرية ${fmtNum(bg.totals.monthlyTotal)} ج.س وبدل لبس سنوي ${fmtNum(bg.totals.clothingAllowance)} ج.س، ما يمثل ${share}% من إجمالي تكلفة العنصر البشري للشركة.`,
-      topDrivers: topEmp
+      narrative: `تبلغ فاتورة المرتبات الشهرية المحدثة للشركة ${fmtNum(p4.grandTotals.monthlyTotal)} ج.س بإجمالي سنوي شامل قدره ${fmtNum(p4.grandTotals.comprehensiveAnnualCost)} ج.س (شاملاً بدل اللبس بمعدل ${payrollSettings.clothingMonths} شهور والمكافآت السنوية). أدت نسبة التعديل المرنة المطبقة (${payrollSettings.ratePercent}%) إلى تغير فعلي قدره ${payrollGrowthVsBase ?? 0}% في إجمالي المرتب الشهري مقارنة بأساس الموظفين قبل الزيادة.`,
+      topDrivers: topBranch
         ? [
-            `أعلى تكلفة موظف بالفرع: ${topEmp.raw.name} (${topEmp.raw.grade}) بمرتب شهري ${fmtNum(topEmp.monthlyTotal)} ج.س.`,
-            `متوسط المرتب الشهري للموظف بالفرع: ${fmtNum(bg.totals.monthlyTotal / Math.max(1, bg.totals.employeeCount))} ج.س.`,
+            `أعلى فرع تكلفة: ${topBranch.branch} بنسبة ${topBranch.sharePercent}% من إجمالي التكلفة السنوية الشاملة.`,
+            `إجمالي بدل اللبس السنوي: ${fmtNum(p4.grandTotals.clothingAllowance)} ج.س.`,
+            `إجمالي البدلات النسبية (السكن + الضيافة + المهنية + غلاء المعيشة): ${fmtNum(p4.grandTotals.housing + p4.grandTotals.hospitality + p4.grandTotals.professional + p4.grandTotals.costOfLiving)} ج.س شهرياً.`,
           ]
         : [],
       auditNotesAndRecommendations: [
-        bg.totals.hasRoundingVariance
-          ? `تنبيه: يوجد فرق تقريب قدره ${bg.totals.horizontalVerticalDiff} ج.س.`
-          : 'فحص التطابق الأفقي والعمودي للفرع: مطابق 100%.',
-        'يُنصح بمراجعة كفاءة البدلات الميدانية وربط الزيادة بمستهدفات التحصيل والتمويل للفرع.',
+        p4.auditIssues.length === 0
+          ? 'نتيجة التدقيق الآلي: لا توجد أسماء مكررة أو مرتبات أساسية صفرية أو قيم سالبة شاذة.'
+          : `رُصدت ${p4.auditIssues.length} ملاحظة تدقيق في بيانات الموظفين يرجى مراجعتها في المسار الرابع.`,
+        `فحص التطابق الأفقي والعمودي: فرق التقريب = ${p4.grandTotals.horizontalVerticalDiff} ج.س.`,
+      ],
+    });
+
+    // 2) Separate report per branch
+    for (const bg of p4.branchGroups) {
+      const topEmp = [...bg.rows].sort((a, b) => b.monthlyTotal - a.monthlyTotal)[0];
+      const brGrowth = pctChange(bg.totals.monthlyTotal, bg.totals.baseMonthlyTotal);
+      const share =
+        p4.grandTotals.comprehensiveAnnualCost > 0
+          ? round2((bg.totals.comprehensiveAnnualCost / p4.grandTotals.comprehensiveAnnualCost) * 100)
+          : 0;
+      reports.push({
+        id: `rep-branch-${bg.branch}`,
+        tableTitle: `التقرير التحليلي لفرع ${bg.branch} (${yearDisplay})`,
+        scope: 'branch',
+        kpis: [
+          { label: 'عدد الموظفين', value: `${bg.totals.employeeCount} موظف` },
+          { label: 'الإجمالي الشهري', value: `${fmtNum(bg.totals.monthlyTotal)} ج.س` },
+          { label: 'التكلفة السنوية الشاملة', value: `${fmtNum(bg.totals.comprehensiveAnnualCost)} ج.س` },
+          { label: 'النمو عن الأساس', value: `${brGrowth ?? 0}%` },
+        ],
+        narrative: `يضم فرع «${bg.branch}» عدد ${bg.totals.employeeCount} موظفاً بإجمالي مرتبات شهرية ${fmtNum(bg.totals.monthlyTotal)} ج.س وبدل لبس سنوي ${fmtNum(bg.totals.clothingAllowance)} ج.س، ما يمثل ${share}% من إجمالي تكلفة العنصر البشري للشركة.`,
+        topDrivers: topEmp
+          ? [
+              `أعلى تكلفة موظف بالفرع: ${topEmp.raw.name} (${topEmp.raw.grade}) بمرتب شهري ${fmtNum(topEmp.monthlyTotal)} ج.س.`,
+              `متوسط المرتب الشهري للموظف بالفرع: ${fmtNum(bg.totals.monthlyTotal / Math.max(1, bg.totals.employeeCount))} ج.س.`,
+            ]
+          : [],
+        auditNotesAndRecommendations: [
+          bg.totals.hasRoundingVariance
+            ? `تنبيه: يوجد فرق تقريب قدره ${bg.totals.horizontalVerticalDiff} ج.س.`
+            : 'فحص التطابق الأفقي والعمودي للفرع: مطابق 100%.',
+          'يُنصح بمراجعة كفاءة البدلات الميدانية وربط الزيادة بمستهدفات التحصيل والتمويل للفرع.',
+        ],
+      });
+    }
+
+    // 3) Human Capital Report
+    reports.push({
+      id: 'rep-human-capital',
+      tableTitle: `التقرير التحليلي لجدول العنصر البشري (${yearDisplay})`,
+      scope: 'human_capital',
+      kpis: [
+        { label: 'عدد الفروع', value: `${p4.humanCapitalTable.length} فروع` },
+        { label: 'إجمالي الرواتب (12 شهر)', value: `${fmtNum(p4.grandTotals.annualTotal)} ج.س` },
+        { label: 'بدل اللبس والمكافآت', value: `${fmtNum(p4.grandTotals.clothingAllowance + p4.grandTotals.annualBonus)} ج.س` },
+        { label: 'الوزن من موازنة المصروفات', value: `${totalExpense2027 > 0 ? round2((b27Payroll / totalExpense2027) * 100) : 0}%` },
+      ],
+      narrative: `تم ترحيل جدول العنصر البشري تلقائياً من المسار الرابع ليعكس كامل تكلفة الموظفين البالغة ${fmtNum(humanCapitalAnnualCost2027)} ج.س سنوياً. يضمن هذا الربط الآلي عدم حدوث أي تضارب بين جداول المرتبات وموازنة المصروفات الشاملة لعام ${yearDisplay}.`,
+      topDrivers: p4.humanCapitalTable.map(
+        (hc) => `${hc.branch}: ${fmtNum(hc.comprehensiveAnnualCost)} ج.س (${hc.sharePercent}%)`
+      ),
+      auditNotesAndRecommendations: [
+        budgetSettings.linkPayrollToPipeline4
+          ? 'الربط الآلي مفعل: أي تعديل على نسبة الزيادة أو موظفي المسار الرابع ينعكس لحظياً في الموازنة.'
+          : 'الربط الآلي متوقف حالياً؛ يُوصى بتفعيله لضمان تطابق الموازنة.',
       ],
     });
   }
 
-  // 3) Human Capital Report
-  reports.push({
-    id: 'rep-human-capital',
-    tableTitle: `التقرير التحليلي لجدول العنصر البشري (${targetYearLabel})`,
-    scope: 'human_capital',
-    kpis: [
-      { label: 'عدد الفروع', value: `${p4.humanCapitalTable.length} فروع` },
-      { label: 'إجمالي الرواتب (12 شهر)', value: `${fmtNum(p4.grandTotals.annualTotal)} ج.س` },
-      { label: 'بدل اللبس والمكافآت', value: `${fmtNum(p4.grandTotals.clothingAllowance + p4.grandTotals.annualBonus)} ج.س` },
-      { label: 'الوزن من موازنة المصروفات', value: `${totalExpense2027 > 0 ? round2((b27Payroll / totalExpense2027) * 100) : 0}%` },
-    ],
-    narrative: `تم ترحيل جدول العنصر البشري تلقائياً من المسار الرابع ليعكس كامل تكلفة الموظفين البالغة ${fmtNum(humanCapitalAnnualCost2027)} ج.س سنوياً. يضمن هذا الربط الآلي عدم حدوث أي تضارب بين جداول المرتبات وموازنة المصروفات الشاملة لعام ${targetYearLabel}.`,
-    topDrivers: p4.humanCapitalTable.map(
-      (hc) => `${hc.branch}: ${fmtNum(hc.comprehensiveAnnualCost)} ج.س (${hc.sharePercent}%)`
-    ),
-    auditNotesAndRecommendations: [
-      budgetSettings.linkPayrollToPipeline4
-        ? 'الربط الآلي مفعل: أي تعديل على نسبة الزيادة أو موظفي المسار الرابع ينعكس لحظياً في الموازنة.'
-        : 'الربط الآلي متوقف حالياً؛ يُوصى بتفعيله لضمان تطابق الموازنة.',
-    ],
-  });
-
   // 4) Revenue Budget Report
-  const topRev = [...revenueLines].sort((a, b) => b.budget2027 - a.budget2027)[0];
-  reports.push({
-    id: 'rep-revenue-budget',
-    tableTitle: `التقرير التحليلي لموازنة الإيرادات (${targetYearLabel})`,
-    scope: 'revenue_budget',
-    kpis: [
-      { label: 'الفعلي 2026 (سنوي)', value: `${fmtNum(totalRevenue2026)} ج.س` },
-      { label: `المقدر ${targetYearLabel}`, value: `${fmtNum(totalRevenue2027)} ج.س` },
-      { label: 'مقدار التغير', value: `${fmtNum(totalRevenue2027 - totalRevenue2026)} ج.س` },
-      { label: 'نسبة النمو المستهدفة', value: `${budgetSettings.revenueGrowthPercent}%` },
-    ],
-    narrative: `تستهدف موازنة الإيرادات لعام ${targetYearLabel} تحقيق ${fmtNum(totalRevenue2027)} ج.س بنمو قدره ${budgetSettings.revenueGrowthPercent}% عن الأساس السنوي الفعلي، بزيادة مطلقة تبلغ ${fmtNum(totalRevenue2027 - totalRevenue2026)} ج.س لدعم التوسع في التمويل الريفي وامتصاص نمو تكاليف التشغيل.`,
-    topDrivers: topRev
-      ? [
-          `المصدر الأعلى للإيرادات: ${topRev.label} بقيمة ${fmtNum(topRev.budget2027)} ج.س (${topRev.weightPercent}% من إجمالي الإيرادات).`,
-        ]
-      : [],
-    auditNotesAndRecommendations: [
-      'متابعة تحقق الإيرادات شهرياً عبر المسار الأول ومقارنة الانحرافات عن المستهدف.',
-    ],
-  });
+  if (hasIncome && (totalRevenue2026 !== 0 || totalRevenue2027 !== 0)) {
+    const topRev = [...revenueLines].sort((a, b) => b.budget2027 - a.budget2027)[0];
+    reports.push({
+      id: 'rep-revenue-budget',
+      tableTitle: `التقرير التحليلي لموازنة الإيرادات (${yearDisplay})`,
+      scope: 'revenue_budget',
+      kpis: [
+        { label: 'الأساس السنوي الفعلي', value: `${fmtNum(totalRevenue2026)} ج.س` },
+        { label: `المقدر ${yearDisplay}`, value: `${fmtNum(totalRevenue2027)} ج.س` },
+        { label: 'مقدار التغير', value: `${fmtNum(totalRevenue2027 - totalRevenue2026)} ج.س` },
+        { label: 'نسبة النمو المستهدفة', value: `${budgetSettings.revenueGrowthPercent}%` },
+      ],
+      narrative: `تستهدف موازنة الإيرادات لعام ${yearDisplay} تحقيق ${fmtNum(totalRevenue2027)} ج.س بنمو قدره ${budgetSettings.revenueGrowthPercent}% عن الأساس السنوي الفعلي، بزيادة مطلقة تبلغ ${fmtNum(totalRevenue2027 - totalRevenue2026)} ج.س لدعم التوسع في التمويل الريفي وامتصاص نمو تكاليف التشغيل.`,
+      topDrivers: topRev
+        ? [
+            `المصدر الأعلى للإيرادات: ${topRev.label} بقيمة ${fmtNum(topRev.budget2027)} ج.س (${topRev.weightPercent}% من إجمالي الإيرادات).`,
+          ]
+        : [],
+      auditNotesAndRecommendations: [
+        'متابعة تحقق الإيرادات شهرياً عبر المسار الأول ومقارنة الانحرافات عن المستهدف.',
+      ],
+    });
+  }
 
   // 5) Expense Budget Report
-  const topExp = [...expenseLines].sort((a, b) => b.budget2027 - a.budget2027)[0];
-  reports.push({
-    id: 'rep-expense-budget',
-    tableTitle: `التقرير التحليلي لموازنة المصروفات (${targetYearLabel})`,
-    scope: 'expense_budget',
-    kpis: [
-      { label: 'الفعلي 2026 (سنوي)', value: `${fmtNum(totalExpense2026)} ج.س` },
-      { label: `المقدر ${targetYearLabel}`, value: `${fmtNum(totalExpense2027)} ج.س` },
-      { label: 'صافي الربح المتوقع', value: `${fmtNum(netProfit2027)} ج.س` },
-      { label: 'النفقات الرأسمالية', value: `${fmtNum(budgetSettings.capexBudget2027)} ج.س` },
-    ],
-    narrative: `يُقدَّر إجمالي المصروفات التشغيلية والإدارية والمرتبات لعام ${targetYearLabel} بنحو ${fmtNum(totalExpense2027)} ج.س مقارنة بـ ${fmtNum(totalExpense2026)} ج.س في عام 2026، ليحقق صافي ربح تقديري بعد الضرائب والزكاة قدره ${fmtNum(netProfit2027)} ج.س.`,
-    topDrivers: topExp
-      ? [
-          `أعلى بند مصروف: ${topExp.label} بقيمة ${fmtNum(topExp.budget2027)} ج.س (${topExp.weightPercent}% من المصروفات).`,
-        ]
-      : [],
-    auditNotesAndRecommendations: [
-      netProfit2027 >= 0
-        ? 'الموازنة تحقق فائضاً تشغيلياً موجباً يغطي التكاليف والمخصصات المستهدفة.'
-        : 'تحذير: الموازنة تُظهر عجزاً متوقعاً — يُنصح برفع مستهدفات الإيرادات أو ترشيد المصروفات الإدارية.',
-    ],
-  });
+  if ((hasIncome || hasPayroll) && (totalExpense2026 !== 0 || totalExpense2027 !== 0 || budgetSettings.capexBudget2027 !== 0)) {
+    const topExp = [...expenseLines].sort((a, b) => b.budget2027 - a.budget2027)[0];
+    reports.push({
+      id: 'rep-expense-budget',
+      tableTitle: `التقرير التحليلي لموازنة المصروفات (${yearDisplay})`,
+      scope: 'expense_budget',
+      kpis: [
+        { label: 'الأساس السنوي الفعلي', value: `${fmtNum(totalExpense2026)} ج.س` },
+        { label: `المقدر ${yearDisplay}`, value: `${fmtNum(totalExpense2027)} ج.س` },
+        { label: 'صافي الربح المتوقع', value: `${fmtNum(netProfit2027)} ج.س` },
+        { label: 'النفقات الرأسمالية', value: `${fmtNum(budgetSettings.capexBudget2027)} ج.س` },
+      ],
+      narrative: `يُقدَّر إجمالي المصروفات التشغيلية والإدارية والمرتبات لعام ${yearDisplay} بنحو ${fmtNum(totalExpense2027)} ج.س مقارنة بـ ${fmtNum(totalExpense2026)} ج.س في الأساس السنوي، ليحقق صافي ربح تقديري بعد الضرائب والزكاة قدره ${fmtNum(netProfit2027)} ج.س.`,
+      topDrivers: topExp
+        ? [
+            `أعلى بند مصروف: ${topExp.label} بقيمة ${fmtNum(topExp.budget2027)} ج.س (${topExp.weightPercent}% من المصروفات).`,
+          ]
+        : [],
+      auditNotesAndRecommendations: [
+        netProfit2027 >= 0
+          ? 'الموازنة تحقق فائضاً تشغيلياً موجباً يغطي التكاليف والمخصصات المستهدفة.'
+          : 'تحذير: الموازنة تُظهر عجزاً متوقعاً — يُنصح برفع مستهدفات الإيرادات أو ترشيد المصروفات الإدارية.',
+      ],
+    });
+  }
 
   // 6) Monthly Returns Report
-  reports.push({
-    id: 'rep-monthly-returns',
-    tableTitle: 'التقرير التحليلي للرواجع الشهرية (قائمة الدخل)',
-    scope: 'monthly_returns',
-    kpis: [
-      { label: 'إجمالي الإيرادات الشهرية', value: `${fmtNum(p1.totalRevenues)} ج.س` },
-      { label: 'مجمل الربح التشغيلي', value: `${fmtNum(p1.grossProfit)} ج.س` },
-      { label: 'صافي الربح النهائي', value: `${fmtNum(p1.netProfit)} ج.س` },
-      { label: 'حالة المطابقة', value: p1.isReconciled ? 'مطابق (0.00)' : `فرق ${p1.reconciliationDiff}` },
-    ],
-    narrative: `تعكس الراجعة الشهرية للبنك المركزي إجمالي إيرادات قدره ${fmtNum(p1.totalRevenues)} ج.س (${p1.revenueMomPercent ?? 0}% عن الشهر السابق) وصافي ربح بعد الضرائب والزكاة قدره ${fmtNum(p1.netProfit)} ج.س.`,
-    topDrivers: [
-      `تمثل مصروفات العاملين ${p1.totalRevenues > 0 ? round2((p1.payrollExpenses / p1.totalRevenues) * 100) : 0}% من إجمالي الإيرادات.`,
-    ],
-    auditNotesAndRecommendations: [
-      p1.isReconciled
-        ? 'التحويل مطابق تماماً مع صافي الدخل في الملف الأصلي.'
-        : 'يجب التحقق من تصنيف البنود لإزالة فرق التحويل.',
-    ],
-  });
+  if (hasIncome) {
+    reports.push({
+      id: 'rep-monthly-returns',
+      tableTitle: 'التقرير التحليلي للرواجع الشهرية (قائمة الدخل)',
+      scope: 'monthly_returns',
+      kpis: [
+        { label: 'إجمالي الإيرادات الشهرية', value: `${fmtNum(p1.totalRevenues)} ج.س` },
+        { label: 'مجمل الربح التشغيلي', value: `${fmtNum(p1.grossProfit)} ج.س` },
+        { label: 'صافي الربح النهائي', value: `${fmtNum(p1.netProfit)} ج.س` },
+        { label: 'حالة المطابقة', value: p1.isReconciled ? 'مطابق (0.00)' : `فرق ${p1.reconciliationDiff}` },
+      ],
+      narrative: `تعكس الراجعة الشهرية للبنك المركزي إجمالي إيرادات قدره ${fmtNum(p1.totalRevenues)} ج.س (${p1.revenueMomPercent ?? 0}% عن الشهر السابق) وصافي ربح بعد الضرائب والزكاة قدره ${fmtNum(p1.netProfit)} ج.س.`,
+      topDrivers: [
+        `تمثل مصروفات العاملين ${p1.totalRevenues > 0 ? round2((p1.payrollExpenses / p1.totalRevenues) * 100) : 0}% من إجمالي الإيرادات.`,
+      ],
+      auditNotesAndRecommendations: [
+        p1.isReconciled
+          ? 'التحويل مطابق تماماً مع صافي الدخل في الملف الأصلي.'
+          : 'يجب التحقق من تصنيف البنود لإزالة فرق التحويل.',
+      ],
+    });
+  }
 
   // 7) Balance Sheet Report
-  reports.push({
-    id: 'rep-balance-sheet',
-    tableTitle: 'التقرير التحليلي لقائمة المركز المالي',
-    scope: 'balance_sheet',
-    kpis: [
-      { label: 'إجمالي الأصول', value: `${fmtNum(p2.totalAssets)} ج.س` },
-      { label: 'إجمالي الخصوم', value: `${fmtNum(p2.totalLiabilities)} ج.س` },
-      { label: 'نسبة التداول', value: p2.currentRatio !== null ? `${p2.currentRatio}x` : '—' },
-      { label: 'نسبة المديونية', value: `${p2.debtRatioPercent}%` },
-    ],
-    narrative: `تبلغ أصول الشركة ${fmtNum(p2.totalAssets)} ج.س مقابل التزامات ${fmtNum(p2.totalLiabilities)} ج.س وحقوق ملكية ${fmtNum(p2.totalEquity)} ج.س. ${p2.isBalanced ? 'القائمة متوازنة بالكامل.' : `تنبيه: يوجد عدم توازن قدره ${fmtNum(p2.balanceDiff)} ج.س.`}`,
-    topDrivers: [
-      `نسبة حقوق الملكية إلى الأصول: ${p2.equityToAssetsPercent}%.`,
-      `صافي الأصول الثابتة بعد مجمع الإهلاك: ${fmtNum(p2.netFixedAssets)} ج.س.`,
-    ],
-    auditNotesAndRecommendations: [
-      p2.currentRatio !== null && p2.currentRatio >= 1.2
-        ? 'مؤشر السيولة (نسبة التداول) ضمن النطاق الآمن.'
-        : 'يُوصى بتعزيز الأصول السائلة لتحسين نسبة التداول.',
-    ],
-  });
+  if (hasBalance) {
+    reports.push({
+      id: 'rep-balance-sheet',
+      tableTitle: 'التقرير التحليلي لقائمة المركز المالي',
+      scope: 'balance_sheet',
+      kpis: [
+        { label: 'إجمالي الأصول', value: `${fmtNum(p2.totalAssets)} ج.س` },
+        { label: 'إجمالي الخصوم', value: `${fmtNum(p2.totalLiabilities)} ج.س` },
+        { label: 'نسبة التداول', value: p2.currentRatio !== null ? `${p2.currentRatio}x` : '—' },
+        { label: 'نسبة المديونية', value: `${p2.debtRatioPercent}%` },
+      ],
+      narrative: `تبلغ أصول الشركة ${fmtNum(p2.totalAssets)} ج.س مقابل التزامات ${fmtNum(p2.totalLiabilities)} ج.س وحقوق ملكية ${fmtNum(p2.totalEquity)} ج.س. ${p2.isBalanced ? 'القائمة متوازنة بالكامل.' : `تنبيه: يوجد عدم توازن قدره ${fmtNum(p2.balanceDiff)} ج.س.`}`,
+      topDrivers: [
+        `نسبة حقوق الملكية إلى الأصول: ${p2.equityToAssetsPercent}%.`,
+        `صافي الأصول الثابتة بعد مجمع الإهلاك: ${fmtNum(p2.netFixedAssets)} ج.س.`,
+      ],
+      auditNotesAndRecommendations: [
+        p2.currentRatio !== null && p2.currentRatio >= 1.2
+          ? 'مؤشر السيولة (نسبة التداول) ضمن النطاق الآمن.'
+          : 'يُوصى بتعزيز الأصول السائلة لتحسين نسبة التداول.',
+      ],
+    });
+  }
 
   return {
     revenueLines,
